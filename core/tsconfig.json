@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.base.json",
+  // 相対パスでも、このフォルダーの外（プラグインなど）を読み込めないようにする。
+  "compilerOptions": { "rootDir": "." },
+  "include": ["src", "test"]
+}

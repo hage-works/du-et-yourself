@@ -1,0 +1,29 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Config } from "@du-et-yourself/core/config";
+import type { PluginContext } from "@du-et-yourself/core/ports";
+import { ConfigError } from "@du-et-yourself/core/settings";
+import { createBackingStore, createModels } from "../src/plugins.ts";
+
+const context: PluginContext = {
+  env: (name) => name,
+  timeZone: "Asia/Tokyo",
+  sessions: { appendSession: async () => {}, loadSession: async () => [] },
+};
+
+function config(model: string, store: Config["store"]): Config {
+  return { timeZone: "Asia/Tokyo", bots: [], models: { main: { plugin: model, model: "m", maxRunsPerDay: 1 } }, store };
+}
+
+test("config.yaml に書いた名前でプラグインを選ぶ", () => {
+  const chosen = config("claude-pro", { plugin: "sheets", settings: { titlePrefix: "x" } });
+  assert.equal(createModels(chosen, context).get("main")?.name, "claude-pro");
+  assert.equal(createBackingStore(chosen, context)?.name, "sheets");
+  assert.equal(createBackingStore(config("claude-pro", { plugin: "none", settings: {} }), context), null);
+});
+
+test("知らないプラグインと、プラグインの知らない設定は、始める前に断る", () => {
+  assert.throws(() => createModels(config("gpt", { plugin: "none", settings: {} }), context), ConfigError);
+  assert.throws(() => createBackingStore(config("claude-pro", { plugin: "mysql", settings: {} }), context), ConfigError);
+  assert.throws(() => createBackingStore(config("claude-pro", { plugin: "sheets", settings: { title: "x" } }), context), ConfigError);
+});

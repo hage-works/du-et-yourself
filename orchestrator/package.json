@@ -1,0 +1,25 @@
+{
+  "name": "@du-et-yourself/orchestrator",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "check": "tsc",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@du-et-yourself/core": "workspace:*",
+    "@du-et-yourself/plugin-claude-pro": "workspace:*",
+    "@du-et-yourself/plugin-sheets": "workspace:*",
+    "@logtape/logtape": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

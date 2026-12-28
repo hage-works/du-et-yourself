@@ -1,0 +1,13 @@
+packages:
+  - core
+  - plugins/*
+  - orchestrator
+
+catalog:
+  "@logtape/logtape": 2.4.3
+  "@types/node": 26.6.12
+  typescript: 7.1.2
+
+permissions:
+  "@logtape/logtape":
+    skills: false

@@ -1,0 +1,168 @@
+/**
+ * Redis の中で一度に行う処理（Lua）。
+ *
+ * 会話ごとの状態は次のように移る。
+ *   指示が届く     → inbox に足し、待ってもいなければ実行中でもない会話を ready に並べる
+ *   Pod が取る     → ready から外し、fence を 1 進め、leases に期限を書く
+ *   期限が切れる   → 別の Pod が同じタスクを取り直す（古い fence の Pod の書き込みは拒否する）
+ *   終わる         → leases から外し、inbox に残りがあれば ready に並べ直す
+ */
+
+/** 記録を書く関数。版の番号を付け、最新の値と、本体へ送る列（outbox）の両方に残す。 */
+const WRITE_RECORDS = `
+local function write_records(prefix, now, records)
+  for _, r in ipairs(records) do
+    local key = prefix .. 'rec:' .. r.table .. ':' .. r.id
+    local version = redis.call('HINCRBY', key, 'version', 1)
+    redis.call('HSET', key, 'at', now, 'json', r.json)
+    for _, i in ipairs(r.index) do
+      redis.call('ZADD', prefix .. i.key, i.score, r.id)
+    end
+    redis.call('XADD', prefix .. 'outbox', '*', 'table', r.table, 'id', r.id, 'version', version, 'at', now, 'json', r.json)
+  end
+end
+local function now_ms()
+  local t = redis.call('TIME')
+  return t[1] * 1000 + math.floor(t[2] / 1000)
+end
+`;
+
+/** ARGV: prefix, threadId, messageId, records。同じ messageId の 2 回目は何もしない。 */
+export const SUBMIT = `${WRITE_RECORDS}
+local prefix, thread, message = ARGV[1], ARGV[2], ARGV[3]
+if redis.call('EXISTS', prefix .. 'rec:messages:' .. message) == 1 then return 0 end
+write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
+local inbox = prefix .. 'inbox:' .. thread
+redis.call('RPUSH', inbox, message)
+local waiting = redis.call('LLEN', inbox) > 1
+if not waiting and not redis.call('ZSCORE', prefix .. 'leases', thread) then
+  redis.call('RPUSH', prefix .. 'ready', thread)
+  redis.call('PUBLISH', prefix .. 'wake', '')
+end
+return 1
+`;
+
+/**
+ * ARGV: prefix, leaseMs, newTaskId
+ * 戻り値: threadId, fence, taskId, attempt, stop, messageId...
+ */
+export const CLAIM = `${WRITE_RECORDS}
+local prefix, now = ARGV[1], now_ms()
+local leases = prefix .. 'leases'
+local thread = redis.call('ZRANGEBYSCORE', leases, '-inf', now, 'LIMIT', 0, 1)[1]
+local lane, task, attempt, messages
+if thread then
+  lane = prefix .. 'lane:' .. thread
+  task = redis.call('HGET', lane, 'task')
+  attempt = redis.call('HINCRBY', lane, 'attempt', 1)
+  messages = cjson.decode(redis.call('HGET', lane, 'messages'))
+else
+  thread = redis.call('LPOP', prefix .. 'ready')
+  if not thread then return false end
+  lane = prefix .. 'lane:' .. thread
+  local inbox = prefix .. 'inbox:' .. thread
+  messages = redis.call('LRANGE', inbox, 0, -1)
+  if #messages == 0 then return {thread} end
+  redis.call('DEL', inbox)
+  task, attempt = ARGV[3], 1
+  redis.call('HDEL', lane, 'stop')
+  redis.call('HSET', lane, 'task', task, 'attempt', 1, 'messages', cjson.encode(messages))
+end
+local fence = redis.call('HINCRBY', lane, 'fence', 1)
+redis.call('ZADD', leases, now + ARGV[2], thread)
+local result = {thread, fence, task, attempt, redis.call('HGET', lane, 'stop') or ''}
+for _, m in ipairs(messages) do result[#result + 1] = m end
+return result
+`;
+
+/** 自分の番がまだ続いているかを確かめる。 */
+const CHECK_FENCE = `
+local prefix, thread, fence = ARGV[1], ARGV[2], ARGV[3]
+local lane, leases = prefix .. 'lane:' .. thread, prefix .. 'leases'
+if redis.call('HGET', lane, 'fence') ~= fence or not redis.call('ZSCORE', leases, thread) then return 'lost' end
+`;
+
+/** ARGV: prefix, threadId, fence, leaseMs */
+export const RENEW = `${WRITE_RECORDS}${CHECK_FENCE}
+redis.call('ZADD', leases, now_ms() + ARGV[4], thread)
+if redis.call('HGET', lane, 'stop') then return 'stop' end
+return 'ok'
+`;
+
+/** ARGV: prefix, threadId, fence, records */
+export const WRITE_FENCED = `${WRITE_RECORDS}${CHECK_FENCE}
+write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
+return 'ok'
+`;
+
+/** ARGV: prefix, threadId, fence, records */
+export const FINISH = `${WRITE_RECORDS}${CHECK_FENCE}
+write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
+redis.call('HDEL', lane, 'task', 'attempt', 'messages', 'stop')
+redis.call('ZREM', leases, thread)
+if redis.call('LLEN', prefix .. 'inbox:' .. thread) > 0 then
+  redis.call('RPUSH', prefix .. 'ready', thread)
+  redis.call('PUBLISH', prefix .. 'wake', '')
+end
+return 'ok'
+`;
+
+/** ARGV: prefix, threadId。待っている指示を取り消し、実行中なら止める印を付ける。 */
+export const STOP = `
+local prefix, thread = ARGV[1], ARGV[2]
+local dropped = redis.call('DEL', prefix .. 'inbox:' .. thread)
+redis.call('LREM', prefix .. 'ready', 0, thread)
+if redis.call('ZSCORE', prefix .. 'leases', thread) then
+  redis.call('HSET', prefix .. 'lane:' .. thread, 'stop', '1')
+  redis.call('PUBLISH', prefix .. 'stop', thread)
+  return 1
+end
+return dropped
+`;
+
+/** ARGV: runs のキー, 上限。上限に達していれば 0。 */
+export const RESERVE_RUN = `
+if tonumber(redis.call('GET', ARGV[1]) or '0') >= tonumber(ARGV[2]) then return 0 end
+redis.call('INCR', ARGV[1])
+redis.call('EXPIRE', ARGV[1], 172800)
+return 1
+`;
+
+/** ARGV: prefix, owner, leaseMs。本体へ書き出す Pod を 1 つに決める。 */
+export const LEAD = `
+local key = ARGV[1] .. 'outbox:lease'
+local owner = redis.call('GET', key)
+if owner and owner ~= ARGV[2] then return 0 end
+redis.call('SET', key, ARGV[2], 'PX', ARGV[3])
+return 1
+`;
+
+/** ARGV: prefix, owner, 列の ID...。書き出す Pod でなくなっていたら消さない。 */
+export const ACK_OUTBOX = `
+if redis.call('GET', ARGV[1] .. 'outbox:lease') ~= ARGV[2] then return 0 end
+for i = 3, #ARGV do redis.call('XDEL', ARGV[1] .. 'outbox', ARGV[i]) end
+return 1
+`;
+
+/** ARGV: prefix, 記録（版と時刻を含む）。本体から読み戻す。列には足さない。新しい版は上書きしない。 */
+export const RESTORE = `
+local prefix = ARGV[1]
+for _, r in ipairs(cjson.decode(ARGV[2])) do
+  local key = prefix .. 'rec:' .. r.table .. ':' .. r.id
+  if tonumber(redis.call('HGET', key, 'version') or '0') < r.version then
+    redis.call('HSET', key, 'version', r.version, 'at', r.at, 'json', r.json)
+    for _, i in ipairs(r.index) do redis.call('ZADD', prefix .. i.key, i.score, r.id) end
+  end
+end
+return 1
+`;
+
+/** ARGV: 列のキー, 見た uuid のキー, 期限（秒）, uuid と JSON の組... */
+export const APPEND_SESSION = `
+for i = 4, #ARGV, 2 do
+  if ARGV[i] == '' or redis.call('SADD', ARGV[2], ARGV[i]) == 1 then redis.call('RPUSH', ARGV[1], ARGV[i + 1]) end
+end
+redis.call('EXPIRE', ARGV[1], ARGV[3])
+redis.call('EXPIRE', ARGV[2], ARGV[3])
+return 1
+`;
