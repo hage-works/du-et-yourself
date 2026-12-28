@@ -2,7 +2,12 @@
   "name": "du-et-yourself",
   "private": true,
   "license": "MIT",
-  "workspaces": [
-    "orchestrator"
-  ]
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "check": "pnpm --recursive run check",
+    "test": "pnpm --recursive run test"
+  },
+  "packageManager": "pnpm@12.31.0"
 }

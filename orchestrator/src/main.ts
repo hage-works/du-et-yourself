@@ -3,16 +3,13 @@ import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
-import { parseConfig, type Config } from "./core/config.ts";
-import { Flusher, restoreIfEmpty } from "./core/flusher.ts";
-import type { BackingStore, ModelPlugin } from "./core/ports.ts";
-import { Worker } from "./core/worker.ts";
-import { createApp } from "./http/app.ts";
-import { claudePro } from "./plugins/claude/plugin.ts";
-import { RedisSessionStore } from "./plugins/claude/session-store.ts";
-import { GoogleClient } from "./plugins/sheets/google.ts";
-import { sheets } from "./plugins/sheets/plugin.ts";
-import { RedisStore } from "./redis/store.ts";
+import { parseConfig } from "@du-et-yourself/core/config";
+import { Flusher, restoreIfEmpty } from "@du-et-yourself/core/flusher";
+import type { PluginContext } from "@du-et-yourself/core/ports";
+import { Worker } from "@du-et-yourself/core/worker";
+import { createApp } from "@du-et-yourself/core/http/app";
+import { RedisStore } from "@du-et-yourself/core/redis/store";
+import { createBackingStore, createModels } from "./plugins.ts";
 
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
@@ -20,44 +17,16 @@ function env(name: string, fallback?: string): string {
   return value;
 }
 
-function createModels(config: Config, store: RedisStore): Map<string, ModelPlugin> {
-  return new Map(
-    Object.entries(config.models).map(([name, model]) => {
-      switch (model.plugin) {
-        case "claude-pro":
-          return [name, claudePro({ oauthToken: env("CLAUDE_CODE_OAUTH_TOKEN"), sessions: new RedisSessionStore(store) })];
-      }
-    }),
-  );
-}
-
-function createBackingStore(config: Config): BackingStore | null {
-  switch (config.store.plugin) {
-    case "none":
-      return null;
-    case "sheets":
-      return sheets({
-        google: new GoogleClient({
-          clientId: env("GOOGLE_CLIENT_ID"),
-          clientSecret: env("GOOGLE_CLIENT_SECRET"),
-          refreshToken: env("GOOGLE_REFRESH_TOKEN"),
-        }),
-        titlePrefix: config.store.titlePrefix,
-        signingKey: env("RECORD_SIGNING_KEY"),
-        timeZone: config.timeZone,
-      });
-  }
-}
-
 const config = parseConfig(await readFile(env("CONFIG_PATH", "config.yaml"), "utf8"));
 const port = Number(env("PORT", "8080"));
 const store = await RedisStore.connect(env("REDIS_URL", "redis://127.0.0.1:6379"));
-const backing = createBackingStore(config);
+const context: PluginContext = { env, timeZone: config.timeZone, sessions: store };
+const backing = createBackingStore(config, context);
 if (backing) {
   const restored = await restoreIfEmpty(store, backing);
   if (restored > 0) console.log(`本体から ${restored} 件を読み戻しました`);
 }
-const worker = new Worker(store, config, createModels(config, store));
+const worker = new Worker(store, config, createModels(config, context));
 const flusher = backing && new Flusher(store, backing);
 const handle = createApp({
   store,
