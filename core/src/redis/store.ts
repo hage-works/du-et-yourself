@@ -1,6 +1,7 @@
 import { getLogger } from "@logtape/logtape";
 import { createClient } from "redis";
-import type { NewRecord, StoredRecord, TableName, Tables } from "../records.ts";
+import type { Draft, MessageView, TextDelta, ThreadState, ThreadView } from "../views.ts";
+import type { NewRecord, StoredRecord, TableName, Tables, Thread } from "../records.ts";
 import { keysFor, type Keys } from "./keys.ts";
 import * as scripts from "./scripts.ts";
 
@@ -26,9 +27,13 @@ export class NotDurableError extends Error {}
 
 export type OutboxEntry = { entryId: string; record: StoredRecord };
 
-export type LiveEvent =
-  | { type: "text"; taskId: string; text: string }
-  | { type: "changed" };
+/** 変化の列の 1 件。threads と messages は、変わったものの ID だけを持つ。 */
+export type Change =
+  | { type: "threads" | "messages"; id: string }
+  | ({ type: "text" } & TextDelta);
+
+/** 変化の列の先頭。まだ何も流れていないことを表す。 */
+export const FIRST_POSITION = "0-0";
 
 type IndexEntry = { key: string; score: number };
 
@@ -100,8 +105,9 @@ export class RedisStore {
     return rows.filter((row): row is { id: string; data: Tables[T] } => row.data !== null);
   }
 
-  async listThreads(limit = 100) {
-    return this.getMany("threads", await this.client.zRange(this.keys.threads, 0, limit - 1, { REV: true }));
+  /** 更新の新しい順に、会話の ID を返す。 */
+  async recentThreadIds(limit: number): Promise<string[]> {
+    return this.client.zRange(this.keys.threads, 0, limit - 1, { REV: true });
   }
 
   async listMessages(threadId: string) {
@@ -127,9 +133,14 @@ export class RedisStore {
 
   // タスクの列
 
-  /** 指示を記録し、会話を列に並べる。同じ ID の指示なら false を返し、何もしない。 */
-  async submit(threadId: string, messageId: string, records: NewRecord[]): Promise<boolean> {
-    return (await this.script(scripts.SUBMIT, this.keys.prefix, threadId, messageId, encode(records))) === 1;
+  /**
+   * 指示を記録し、会話を列に並べる。同じ ID の指示なら "duplicate" を返し、何もしない。
+   * records に会話を含めると、会話も作る。同じ ID の会話がすでにあれば "conflict" を返し、何もしない。
+   */
+  async submit(threadId: string, messageId: string, records: NewRecord[]): Promise<"accepted" | "duplicate" | "conflict"> {
+    const create = records.some((record) => record.table === "threads") ? 1 : 0;
+    const reply = await this.script(scripts.SUBMIT, this.keys.prefix, threadId, messageId, encode(records), create);
+    return reply === 1 ? "accepted" : reply === 0 ? "duplicate" : "conflict";
   }
 
   async claim(newTaskId: string, leaseMs: number): Promise<Claim | null> {
@@ -143,8 +154,8 @@ export class RedisStore {
     }
   }
 
-  private async fenced(source: string, claim: Claim, arg: string | number): Promise<string> {
-    const reply = await this.script(source, this.keys.prefix, claim.threadId, claim.fence, arg);
+  private async fenced(source: string, claim: Claim, ...args: (string | number)[]): Promise<string> {
+    const reply = await this.script(source, this.keys.prefix, claim.threadId, claim.fence, ...args);
     if (reply === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
     return String(reply);
   }
@@ -167,14 +178,6 @@ export class RedisStore {
     return (await this.script(scripts.STOP, this.keys.prefix, threadId)) === 1;
   }
 
-  async isActive(threadId: string): Promise<boolean> {
-    const [lease, waiting] = await Promise.all([
-      this.client.zScore(this.keys.leases, threadId),
-      this.client.lLen(this.keys.inbox(threadId)),
-    ]);
-    return lease !== null || waiting > 0;
-  }
-
   // 回数の上限
 
   async reserveRun(day: string, model: string, limit: number): Promise<boolean> {
@@ -185,29 +188,61 @@ export class RedisStore {
     return Number((await this.client.get(this.keys.runs(day, model))) ?? 0);
   }
 
-  // 画面へ流す途中経過
+  // 画面へ流す変化
 
-  async publishEvent(threadId: string, event: LiveEvent): Promise<void> {
-    const key = this.keys.events(threadId);
-    await this.client
-      .multi()
-      .xAdd(key, "*", { event: JSON.stringify(event) }, { TRIM: { strategy: "MAXLEN", strategyModifier: "~", threshold: 2000 } })
-      .expire(key, 86_400)
-      .publish(this.keys.eventsChannel, threadId)
-      .exec();
+  /** 答えの途中経過を足す。offset は、答えの中で text が始まる位置（文字数）。 */
+  async appendDraft(claim: Claim, offset: number, text: string): Promise<void> {
+    await this.fenced(scripts.APPEND_DRAFT, claim, text, offset);
   }
 
-  async eventsAfter(threadId: string, lastId: string): Promise<{ id: string; event: LiveEvent }[]> {
-    const entries = await this.client.xRange(this.keys.events(threadId), `(${lastId}`, "+");
-    return (entries ?? []).map((entry) => ({ id: entry.id, event: JSON.parse(entry.message.event ?? "null") as LiveEvent }));
+  async viewThreads(ids: string[]): Promise<ThreadView[]> {
+    const rows = (await this.script(scripts.VIEW_THREADS, this.keys.prefix, ...ids)) as [string, string, ThreadState, string][];
+    return rows.map(([id, json, state, revision]) => {
+      const { botId, title, createdAt, updatedAt } = JSON.parse(json) as Thread;
+      return { id, botId, title, createdAt, updatedAt, state, revision: Number(revision) };
+    });
   }
 
-  async lastEventId(threadId: string): Promise<string> {
-    const last = await this.client.xRevRange(this.keys.events(threadId), "+", "-", { COUNT: 1 });
-    return last?.[0]?.id ?? "0-0";
+  async viewMessages(ids: string[]): Promise<MessageView[]> {
+    return (await this.getMany("messages", ids)).map(({ id, data }) => ({ id, ...data }));
   }
 
-  async subscribe(channel: "wake" | "stop" | "events", listener: (payload: string) => void): Promise<() => Promise<void>> {
+  async viewDrafts(threadIds: string[]): Promise<Draft[]> {
+    const rows = (await this.script(scripts.VIEW_DRAFTS, this.keys.prefix, ...threadIds)) as [string, string, string, string][];
+    return rows.map(([threadId, taskId, attempt, text]) => ({ threadId, taskId, attempt: Number(attempt), text }));
+  }
+
+  /** 変化の列の、いまの最後の位置。 */
+  async lastPosition(): Promise<string> {
+    const last = await this.client.xRevRange(this.keys.changes, "+", "-", { COUNT: 1 });
+    return last?.[0]?.id ?? FIRST_POSITION;
+  }
+
+  /**
+   * position より後の変化を、流れた順に返す。
+   * position の変化がもう列に残っていなければ、間を見落としたかもしれないので null を返す。
+   */
+  async changesAfter(position: string, count = 500): Promise<{ position: string; changes: Change[] } | null> {
+    // position も含めて一度に読む。先頭が position なら、間に抜けはない。
+    const entries = (await this.client.xRange(this.keys.changes, position, "+", { COUNT: count + 1 })) ?? [];
+    if (position === FIRST_POSITION && entries.length === 0) return { position, changes: [] };
+    if (entries[0]?.id !== position) return null;
+    const changes = entries.slice(1).map(({ message }): Change =>
+      message.type === "text"
+        ? {
+            type: "text",
+            threadId: message.thread!,
+            taskId: message.task!,
+            attempt: Number(message.attempt),
+            offset: Number(message.offset),
+            text: message.text!,
+          }
+        : { type: message.type as "threads" | "messages", id: message.id! },
+    );
+    return { position: entries.at(-1)!.id, changes };
+  }
+
+  async subscribe(channel: "wake" | "stop" | "changes", listener: (payload: string) => void): Promise<() => Promise<void>> {
     const name = this.keys[`${channel}Channel`];
     await this.subscriber.subscribe(name, listener);
     return () => this.subscriber.unsubscribe(name, listener);

@@ -12,17 +12,20 @@ export function keysFor(prefix: string) {
     ready: `${prefix}ready`,
     /** 実行中の会話と、引き取ってよくなる時刻。 */
     leases: `${prefix}leases`,
-    /** 会話ごとの状態: fence（取った回数）、running（実行中のタスク）、stop。 */
+    /** 会話ごとの状態: fence（取った回数）、running（実行中のタスク）、stop、revision（変わった回数）。 */
     lane: (threadId: string) => `${prefix}lane:${threadId}`,
     inbox: (threadId: string) => `${prefix}inbox:${threadId}`,
     runs: (day: string, model: string) => `${prefix}runs:${day}:${model}`,
-    events: (threadId: string) => `${prefix}events:${threadId}`,
+    /** 答えの途中経過。答え終えたら消す。 */
+    draft: (threadId: string) => `${prefix}draft:${threadId}`,
+    /** 画面へ流す変化の列。列の ID が通し番号になる。 */
+    changes: `${prefix}changes`,
     session: (sessionId: string) => `${prefix}session:${sessionId}`,
     durability: `${prefix}durability`,
     restored: `${prefix}restored`,
     wakeChannel: `${prefix}wake`,
     stopChannel: `${prefix}stop`,
-    eventsChannel: `${prefix}events`,
+    changesChannel: `${prefix}changes`,
   };
 }
 

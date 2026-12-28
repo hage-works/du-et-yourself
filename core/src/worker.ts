@@ -132,7 +132,6 @@ export class Worker {
     }
 
     await this.store.writeAs(claim, [{ table: "tasks", id: claim.taskId, data: task }]);
-    await this.store.publishEvent(claim.threadId, { type: "changed" });
     log.info("モデルを呼びます", { botId: bot.id, plugin: plugin.name, model: model.model });
     await this.callModel(claim, thread, task, bot, model, plugin);
   }
@@ -148,9 +147,7 @@ export class Worker {
         (error) => { if (error instanceof LostLeaseError) abort.abort("lost"); },
       );
     }, this.options.leaseMs / 4);
-    const text = new TextBatcher((chunk) =>
-      this.store.publishEvent(claim.threadId, { type: "text", taskId: claim.taskId, text: chunk }),
-    );
+    const text = new TextBatcher((offset, chunk) => this.store.appendDraft(claim, offset, chunk));
     const startedAt = Date.now();
     let result: ModelResult;
     try {
@@ -234,7 +231,6 @@ export class Worker {
       // 答えまで進まなかったセッションは続きに使わない。
       { table: "threads", id: claim.threadId, data: { ...rest, updatedAt: now, ...(answered && resume && { resume }) } },
     ]);
-    await this.store.publishEvent(claim.threadId, { type: "changed" });
     log.info("タスクを終えました", { state, durationMs: now - task.startedAt });
   }
 }
@@ -264,9 +260,11 @@ class TextBatcher {
   private buffer = "";
   private timer: ReturnType<typeof setTimeout> | undefined;
   private last: Promise<void> = Promise.resolve();
-  private readonly send: (text: string) => Promise<void>;
+  private sent = 0;
+  private readonly send: (offset: number, text: string) => Promise<void>;
 
-  constructor(send: (text: string) => Promise<void>) {
+  /** offset は、それまでに渡した文字数。 */
+  constructor(send: (offset: number, text: string) => Promise<void>) {
     this.send = send;
   }
 
@@ -281,8 +279,10 @@ class TextBatcher {
     const text = this.buffer;
     this.buffer = "";
     if (text) {
+      const offset = this.sent;
+      this.sent += text.length;
       // 途中経過は画面のためだけのもの。流せなくてもタスクは続ける。
-      this.last = this.last.then(() => this.send(text)).catch((error) => log.warn("途中経過を流せませんでした", { error }));
+      this.last = this.last.then(() => this.send(offset, text)).catch((error) => log.warn("途中経過を流せませんでした", { error }));
     }
     return this.last;
   }

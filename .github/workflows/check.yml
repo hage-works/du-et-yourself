@@ -1,0 +1,51 @@
+name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+      REDIS_IMAGE: redis:8.2.3
+      TEST_REDIS_URL: redis://127.0.0.1:6379
+      TEST_REDIS_SERVER: /tmp/redis-server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 版は package.json の packageManager に従う。
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      - run: pnpm run build
+      # 強制終了のテストは redis-server を自分で起動するので、イメージから取り出しておく。
+      - name: Redis を用意する
+        run: |
+          docker run --detach --name redis --publish 127.0.0.1:6379:6379 "$REDIS_IMAGE" redis-server --appendonly yes
+          docker cp redis:/usr/local/bin/redis-server "$TEST_REDIS_SERVER"
+          "$TEST_REDIS_SERVER" --version
+      - run: pnpm test
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 秘密情報が入っていないか調べる
+        run: docker run --rm --volume "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git --no-banner --redact /repo

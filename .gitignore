@@ -3,3 +3,7 @@ node_modules/
 .env
 .env.*
 config.yaml
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
