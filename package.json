@@ -1,0 +1,8 @@
+{
+  "name": "du-et-yourself",
+  "private": true,
+  "license": "MIT",
+  "workspaces": [
+    "orchestrator"
+  ]
+}
