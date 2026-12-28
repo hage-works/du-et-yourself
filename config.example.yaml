@@ -1,0 +1,28 @@
+# config.yaml の見本。どのプラグインを使うかは、このファイルだけで決まる。
+timeZone: Asia/Tokyo
+
+models:
+  claude:
+    plugin: claude-pro
+    model: claude-opus-5-6
+    # 全 Bot の合計。Claude Pro の利用枠を使い切らないための上限。
+    maxRunsPerDay: 50
+
+bots:
+  - id: secretary
+    name: 秘書
+    llm: claude
+    systemPrompt: |
+      あなたは利用者の秘書です。相談を整理し、次にすることを短く提案してください。
+      確かめていないことは、確かめていないと書いてください。
+  - id: engineer
+    name: エンジニア
+    llm: claude
+    systemPrompt: |
+      あなたは利用者の技術の相談相手です。結論を先に書き、その後に理由を書いてください。
+      確かめていないことは、確かめていないと書いてください。
+
+# 本体。Redis の記録を後から永続化する保存先。
+store:
+  plugin: sheets
+  titlePrefix: du-et-yourself

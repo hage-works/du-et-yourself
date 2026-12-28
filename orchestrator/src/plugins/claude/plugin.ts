@@ -1,0 +1,126 @@
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { query, type Options, type SDKMessage, type SessionStore } from "@anthropic-ai/claude-agent-sdk";
+import { randomUUID } from "node:crypto";
+import type { ModelPlugin, ModelRequest, ModelResult } from "../../core/ports.ts";
+import type { Usage } from "../../core/records.ts";
+
+export type ClaudeOptions = {
+  /** claude setup-token で作ったトークン。 */
+  oauthToken: string;
+  sessions: SessionStore;
+  /** テストで差し替える。 */
+  start?: (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+};
+
+/** Claude Pro の利用枠で、Claude Agent SDK から Claude を呼ぶ。 */
+export function claudePro({ oauthToken, sessions, start = query }: ClaudeOptions): ModelPlugin {
+  return {
+    name: "claude-pro",
+    async run(request) {
+      const home = await mkdtemp(join(tmpdir(), "dey-claude-"));
+      // セッションは作業フォルダーの名前で引かれるので、どの Pod でも同じ場所にする。
+      const cwd = join(tmpdir(), "dey-workspace");
+      await mkdir(cwd, { recursive: true });
+      const abort = new AbortController();
+      const onAbort = () => abort.abort();
+      request.signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        request.signal.throwIfAborted();
+        const messages = start({ prompt: request.prompt, options: optionsFor(request, oauthToken, sessions, home, cwd, abort) });
+        return await collect(messages, request);
+      } finally {
+        request.signal.removeEventListener("abort", onAbort);
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+function optionsFor(
+  request: ModelRequest, oauthToken: string, sessions: SessionStore, home: string, cwd: string, abort: AbortController,
+): Options {
+  return {
+    model: request.model,
+    systemPrompt: request.systemPrompt,
+    // 組み込みのツール、設定ファイル、MCP をすべて無効にする。段階 1 の Bot は会話だけをする。
+    tools: [],
+    settingSources: [],
+    strictMcpConfig: true,
+    includePartialMessages: true,
+    sessionStore: sessions,
+    abortController: abort,
+    cwd,
+    ...(request.resume ? { resume: request.resume.sessionId } : { sessionId: randomUUID() }),
+    // 渡すのは必要なものだけ。API キーを渡すと、契約の利用枠ではなく従量課金になる。
+    env: {
+      PATH: process.env.PATH,
+      HOME: home,
+      CLAUDE_CONFIG_DIR: join(home, ".claude"),
+      CLAUDE_CODE_OAUTH_TOKEN: oauthToken,
+      CLAUDE_AGENT_SDK_CLIENT_APP: "du-et-yourself/0.0.0",
+    },
+  };
+}
+
+async function collect(messages: AsyncIterable<SDKMessage>, request: ModelRequest): Promise<ModelResult> {
+  let limited: { resetsAt?: number } | undefined;
+  let mirrorFailed = false;
+  let result: Extract<SDKMessage, { type: "result" }> | undefined;
+  try {
+    for await (const message of messages) {
+      if (message.type === "stream_event" && message.parent_tool_use_id === null) {
+        const { event } = message;
+        if (event.type === "content_block_delta" && event.delta.type === "text_delta") request.onText(event.delta.text);
+      } else if (message.type === "rate_limit_event" && message.rate_limit_info.status === "rejected") {
+        const { resetsAt } = message.rate_limit_info;
+        // 型に単位の説明がないので、秒でもミリ秒でも読めるようにする。
+        limited = resetsAt === undefined ? {} : { resetsAt: resetsAt < 1e12 ? resetsAt * 1000 : resetsAt };
+      } else if (message.type === "system" && message.subtype === "mirror_error") {
+        mirrorFailed = true;
+      } else if (message.type === "result") {
+        result = message;
+      }
+    }
+  } catch (error) {
+    // 1 回きりの query() は、失敗の result を返した後に例外も投げる。
+    if (!result) {
+      if (limited) return { kind: "limited", ...limited };
+      throw error;
+    }
+  }
+  if (!result) throw new Error("Claude Code が結果を返さずに終わりました");
+
+  const usage = usageOf(result.usage);
+  const costUsd = costSince(result.total_cost_usd, request.resume?.costUsd);
+  if (result.subtype === "success" && !result.is_error) {
+    return {
+      kind: "answer",
+      text: result.result,
+      // 写しが欠けたセッションは再開に使えない。次は保存済みの会話から作り直す。
+      ...(!mirrorFailed && { session: { sessionId: result.session_id, costUsd: result.total_cost_usd } }),
+      usage,
+      costUsd,
+    };
+  }
+  if (limited) return { kind: "limited", ...limited };
+  const reason = result.subtype === "success" ? result.result : result.errors.join("\n") || result.subtype;
+  return { kind: "failed", reason, usage, costUsd };
+}
+
+/** 再開したセッションの金額は前回までの累計を含むので、差を取る。 */
+function costSince(total: number, before = 0): number {
+  return total >= before ? total - before : total;
+}
+
+function usageOf(usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }): Usage | null {
+  const result = {
+    inputTokens: usage.input_tokens,
+    outputTokens: usage.output_tokens,
+    cacheReadTokens: usage.cache_read_input_tokens,
+    cacheWriteTokens: usage.cache_creation_input_tokens,
+  };
+  // すべて 0 は、使用量が返らなかった呼び出し。
+  return Object.values(result).every((n) => n === 0) ? null : result;
+}

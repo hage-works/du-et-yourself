@@ -1,0 +1,29 @@
+# Orchestrator
+
+自宅の Kubernetes の Pod で常時動き、Bot（会話の司令役）としてモデルを呼ぶプログラムです。
+
+画面、コンテナイメージ、Kubernetes の配置定義はまだありません。TypeScript のビルドと実行環境も決めていないので、`package.json` に `scripts` はありません。
+
+## しくみ
+
+- 記録を書き込む先は Redis だけです。本体（Redis の記録を後から永続化する保存先）へは、10 秒ごとか 500 件ごとにまとめて書き出します。
+- Pod を何個動かしても、同じ会話は 1 つずつ、別の会話は並行して進みます。Pod が落ちると、60 秒後に別の Pod が引き取ります。
+- モデルと本体は差し替えられます。差し込み口の型は [`src/core/ports.ts`](src/core/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`config.example.yaml`](../config.example.yaml)）。
+
+## 環境変数
+
+| 名前 | 中身 |
+| --- | --- |
+| `CONFIG_PATH` | 設定ファイルの場所。初期値は `config.yaml` |
+| `REDIS_URL` | 初期値は `redis://127.0.0.1:6379` |
+| `PORT` | 初期値は `8080` |
+| `ALLOWED_HOSTS` | ブラウザで開くときのホスト名とポート。カンマ区切り。初期値は `localhost:<PORT>,127.0.0.1:<PORT>` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |
+| `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`GOOGLE_REFRESH_TOKEN` | 秘密。本体に `sheets` を選んだときだけ使う。`GOOGLE_REFRESH_TOKEN` は [`src/plugins/sheets/authorize.ts`](src/plugins/sheets/authorize.ts) を手元で動かして作る |
+| `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |
+
+Redis は 7.2 以降で、`appendonly yes`、`appendfsync everysec`、`maxmemory-policy noeviction` にします。
+
+## テスト
+
+本物の Redis（7.2 以降、`appendonly yes`）が要ります。接続先は `TEST_REDIS_URL`、Redis を強制終了するテストで使う `redis-server` の場所は `TEST_REDIS_SERVER` で渡します。Google と Claude は偽物に置き換えています。
