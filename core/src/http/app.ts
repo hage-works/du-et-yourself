@@ -1,7 +1,10 @@
+import { getLogger } from "@logtape/logtape";
 import type { Config } from "../config.ts";
 import { ID_PATTERN, newId } from "../id.ts";
 import type { Message, NewRecord, Thread } from "../records.ts";
 import { NotDurableError, type RedisStore } from "../redis/store.ts";
+
+const log = getLogger(["du-et-yourself", "core", "http"]);
 
 export type AppOptions = {
   store: RedisStore;
@@ -39,7 +42,7 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9 }: A
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
       if (error instanceof NotDurableError) return json({ error: error.message }, 503);
-      console.error("http:", error);
+      log.error("要求の処理に失敗しました", { method: request.method, path: new URL(request.url).pathname, error });
       return json({ error: "処理に失敗しました" }, 500);
     }
   };
@@ -164,7 +167,7 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9 }: A
               lastId = id;
             }
           }).catch((error) => {
-            console.error("events:", error.message);
+            log.error("途中経過を送れませんでした", { threadId, error });
             finish();
           });
         };

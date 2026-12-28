@@ -3,8 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query, type Options, type SDKMessage, type SessionStore } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "node:crypto";
+import { getLogger } from "@logtape/logtape";
 import type { ModelPlugin, ModelRequest, ModelResult } from "@du-et-yourself/core/ports";
 import type { Usage } from "@du-et-yourself/core/records";
+
+const log = getLogger(["du-et-yourself", "plugin", "claude-pro"]);
 
 export type ClaudeOptions = {
   /** claude setup-token で作ったトークン。 */
@@ -79,6 +82,7 @@ async function collect(messages: AsyncIterable<SDKMessage>, request: ModelReques
         limited = resetsAt === undefined ? {} : { resetsAt: resetsAt < 1e12 ? resetsAt * 1000 : resetsAt };
       } else if (message.type === "system" && message.subtype === "mirror_error") {
         mirrorFailed = true;
+        log.warn("セッションの写しが欠けました。次は保存済みの会話から作り直します");
       } else if (message.type === "result") {
         result = message;
       }

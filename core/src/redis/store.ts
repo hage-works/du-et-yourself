@@ -1,7 +1,10 @@
+import { getLogger } from "@logtape/logtape";
 import { createClient } from "redis";
 import type { NewRecord, StoredRecord, TableName, Tables } from "../records.ts";
 import { keysFor, type Keys } from "./keys.ts";
 import * as scripts from "./scripts.ts";
+
+const log = getLogger(["du-et-yourself", "core", "redis"]);
 
 export type RedisClient = ReturnType<typeof createClient>;
 
@@ -71,7 +74,7 @@ export class RedisStore {
     const durability: RedisClient = client.duplicate();
     const subscriber: RedisClient = client.duplicate();
     for (const connection of [client, durability, subscriber]) {
-      connection.on("error", (error) => console.error("redis:", error.message));
+      connection.on("error", (error) => log.error("Redis との接続に失敗しました", { error }));
     }
     await Promise.all([client.connect(), durability.connect(), subscriber.connect()]);
     return new RedisStore(client, durability, subscriber, prefix);

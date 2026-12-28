@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { getLogger } from "@logtape/logtape";
 import type { RedisStore } from "./redis/store.ts";
 import type { BackingStore } from "./ports.ts";
 import type { StoredRecord } from "./records.ts";
+
+const log = getLogger(["du-et-yourself", "core", "flusher"]);
 
 export type FlusherOptions = { intervalMs: number; batchSize: number; leaseMs: number };
 
@@ -35,7 +38,7 @@ export class Flusher {
     this.stopped = true;
     clearTimeout(this.timer);
     await this.current;
-    await this.flush().catch((error) => console.error("flusher:", error.message));
+    await this.flush().catch((error) => log.error("終わる前に本体へ書き出せませんでした", { error }));
   }
 
   private schedule(): void {
@@ -48,7 +51,7 @@ export class Flusher {
           () => { this.failures = 0; },
           (error) => {
             this.failures += 1;
-            console.error("flusher:", error instanceof Error ? error.message : error);
+            log.error("本体へ書き出せませんでした。間隔を空けて送り直します", { error, failures: this.failures });
           },
         )
         .finally(() => this.schedule());

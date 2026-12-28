@@ -183,6 +183,9 @@ settings:
 
 catalogs:
   default:
+    '@logtape/logtape':
+      specifier: 2.4.3
+      version: 2.4.3
     '@types/node':
       specifier: 26.6.12
       version: 26.6.12
@@ -196,6 +199,9 @@ importers:
 
   core:
     dependencies:
+      '@logtape/logtape':
+        specifier: 'catalog:'
+        version: 2.4.3
       redis:
         specifier: 6.4.0
         version: 6.4.0(@opentelemetry/api@1.10.0)
@@ -221,6 +227,9 @@ importers:
       '@du-et-yourself/plugin-sheets':
         specifier: workspace:*
         version: link:../plugins/sheets
+      '@logtape/logtape':
+        specifier: 'catalog:'
+        version: 2.4.3
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -237,6 +246,9 @@ importers:
       '@du-et-yourself/core':
         specifier: workspace:*
         version: link:../../core
+      '@logtape/logtape':
+        specifier: 'catalog:'
+        version: 2.4.3
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -250,6 +262,9 @@ importers:
       '@du-et-yourself/core':
         specifier: workspace:*
         version: link:../../core
+      '@logtape/logtape':
+        specifier: 'catalog:'
+        version: 2.4.3
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -330,6 +345,9 @@ packages:
     engines: {node: '>=22.12.0'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
+
+  '@logtape/logtape@2.4.3':
+    resolution: {integrity: sha512-EkXZ9QjKT3yTeA3HN3eCNlMJ0heTx3+WIC1RUAH68qvkqIZRwIbRSBzM7vBXSjtf4qSON9h0j9X1gvQeIywr+w==}
 
   '@modelcontextprotocol/sdk@1.32.3':
     resolution: {integrity: sha512-S6tReHTa9RR8WYYnofFPnLG4nqKWAQV6Oso4565HRMaPf0UwwMnfjM1SM+7wwVWhnleXTxuf0C1C6CAqUjE90w==}
@@ -951,6 +969,8 @@ snapshots:
   '@hono/node-server@2.2.0(hono@4.13.28)':
     dependencies:
       hono: 4.13.28
+
+  '@logtape/logtape@2.4.3': {}
 
   '@modelcontextprotocol/sdk@1.32.3(zod@4.6.7)':
     dependencies:

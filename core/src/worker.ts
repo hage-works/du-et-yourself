@@ -1,10 +1,13 @@
 import { hostname } from "node:os";
+import { getLogger, withContext } from "@logtape/logtape";
 import type { RedisStore, Claim } from "./redis/store.ts";
 import { LostLeaseError } from "./redis/store.ts";
 import type { BotConfig, Config, ModelConfig } from "./config.ts";
 import { newId } from "./id.ts";
 import type { ModelPlugin, ModelResult } from "./ports.ts";
 import type { Message, NewRecord, Task, Thread } from "./records.ts";
+
+const log = getLogger(["du-et-yourself", "core", "worker"]);
 
 export type WorkerOptions = {
   /** 同時に進める会話の数。 */
@@ -78,11 +81,13 @@ export class Worker {
         while (this.accepting && this.active.size < this.options.concurrency) {
           const claim = await this.store.claim(newId(), this.options.leaseMs);
           if (!claim) break;
-          const work = this.process(claim)
+          // この中で出るログには、プラグインのものも含めて、どのタスクかが付く。
+          const work = withContext({ threadId: claim.threadId, taskId: claim.taskId, attempt: claim.attempt }, () => this.process(claim)
             .catch((error) => {
-              if (!(error instanceof LostLeaseError)) console.error("worker:", error);
               // 終われなかったタスクは、期限が切れた後に列から取り直される。
-            })
+              if (error instanceof LostLeaseError) log.warn("別の Pod がタスクを引き取りました");
+              else log.error("タスクを終われませんでした", { error });
+            }))
             .finally(() => {
               this.active.delete(work);
               void this.pump();
@@ -91,7 +96,7 @@ export class Worker {
         }
       } while (this.again);
     } catch (error) {
-      console.error("worker:", error instanceof Error ? error.message : error);
+      log.error("列からタスクを取れませんでした", { error });
     } finally {
       this.pumping = false;
     }
@@ -128,6 +133,7 @@ export class Worker {
 
     await this.store.writeAs(claim, [{ table: "tasks", id: claim.taskId, data: task }]);
     await this.store.publishEvent(claim.threadId, { type: "changed" });
+    log.info("モデルを呼びます", { botId: bot.id, plugin: plugin.name, model: model.model });
     await this.callModel(claim, thread, task, bot, model, plugin);
   }
 
@@ -202,7 +208,7 @@ export class Worker {
         : "";
       return this.end(claim, thread, task, "limited", `モデルの利用枠を使い切りました。${until}`, [call]);
     }
-    console.error(`task ${claim.taskId}:`, result.reason);
+    log.error("モデルの呼び出しに失敗しました", { reason: result.reason });
     return this.end(claim, thread, task, "failed", `モデルの呼び出しに失敗しました: ${result.reason}`, [call]);
   }
 
@@ -229,6 +235,7 @@ export class Worker {
       { table: "threads", id: claim.threadId, data: { ...rest, updatedAt: now, ...(answered && resume && { resume }) } },
     ]);
     await this.store.publishEvent(claim.threadId, { type: "changed" });
+    log.info("タスクを終えました", { state, durationMs: now - task.startedAt });
   }
 }
 
@@ -275,7 +282,7 @@ class TextBatcher {
     this.buffer = "";
     if (text) {
       // 途中経過は画面のためだけのもの。流せなくてもタスクは続ける。
-      this.last = this.last.then(() => this.send(text)).catch((error) => console.error("events:", error.message));
+      this.last = this.last.then(() => this.send(text)).catch((error) => log.warn("途中経過を流せませんでした", { error }));
     }
     return this.last;
   }

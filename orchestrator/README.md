@@ -35,11 +35,20 @@ CONFIG_PATH=../config.yaml pnpm start
 | `REDIS_URL` | 初期値は `redis://127.0.0.1:6379` |
 | `PORT` | 初期値は `8080` |
 | `ALLOWED_HOSTS` | ブラウザで開くときのホスト名とポート。カンマ区切り。初期値は `localhost:<PORT>,127.0.0.1:<PORT>` |
+| `LOG_LEVEL` | `debug`、`info`、`warning`、`error` など。初期値は `info` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |
 | `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`GOOGLE_REFRESH_TOKEN` | 秘密。本体に `sheets` を選んだときだけ使う。`GOOGLE_REFRESH_TOKEN` は [`plugins/sheets/src/authorize.ts`](../plugins/sheets/src/authorize.ts) を手元で動かして作る |
 | `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |
 
 Redis は 7.2 以降で、`appendonly yes`、`appendfsync everysec`、`maxmemory-policy noeviction` にします。
+
+## ログ
+
+[LogTape](https://logtape.org/) を使い、標準出力に 1 行 1 つの JSON で出します。端末で動かすと、読みやすい形になります。
+
+- 中心とプラグインは `getLogger(["du-et-yourself", "plugin", "名前"])` で書くだけです。出し先と形を決めるのは [`src/logging.ts`](src/logging.ts) だけです。
+- タスクの中で出たログには、プラグインのものも含めて `threadId`、`taskId`、`attempt` が付きます。
+- 指示と答えの文章は書きません。プラグインが環境変数から受け取った値は、混ざっても伏せて出します。
 
 ## テスト
 

@@ -1,8 +1,10 @@
+import { getLogger } from "@logtape/logtape";
 import type { BackingStore } from "@du-et-yourself/core/ports";
 import { TABLE_NAMES, type StoredRecord } from "@du-et-yourself/core/records";
 import type { GoogleClient } from "./google.ts";
 import { fromRow, HEADER, isTable, toRow } from "./rows.ts";
 
+const log = getLogger(["du-et-yourself", "plugin", "sheets"]);
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 const DRIVE = "https://www.googleapis.com/drive/v3/files";
 
@@ -151,7 +153,7 @@ export function sheets(options: SheetsOptions): BackingStore {
           }
         }
       }
-      if (altered > 0) console.warn(`sheets: 署名が合わない ${altered} 行は読み戻しませんでした`);
+      if (altered > 0) log.warn("署名が合わない行は読み戻しませんでした", { rows: altered });
       yield* latest.values();
     },
   };

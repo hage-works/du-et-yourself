@@ -15,7 +15,8 @@
   "dependencies": {
     "@du-et-yourself/core": "workspace:*",
     "@du-et-yourself/plugin-claude-pro": "workspace:*",
-    "@du-et-yourself/plugin-sheets": "workspace:*"
+    "@du-et-yourself/plugin-sheets": "workspace:*",
+    "@logtape/logtape": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
