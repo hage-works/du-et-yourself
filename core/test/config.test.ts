@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { parseConfig } from "../src/config.ts";
 import { ConfigError } from "../src/settings.ts";
 
-const example = await readFile(new URL("../../config.example.yaml", import.meta.url), "utf8");
+const example = await readFile(new URL("../../deploy/example/config.yaml", import.meta.url), "utf8");
 
 test("見本の config.yaml を読める", () => {
   const config = parseConfig(example);

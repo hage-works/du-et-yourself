@@ -15,7 +15,7 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
 | `orchestrator/` | The program that runs in the cluster. Puts the core and the plugins together |
 | `web/` | Web UI. A static export of Next.js, served by the Orchestrator |
-| `deploy/` (planned) | Kubernetes manifests (kustomize) |
+| `deploy/` | Kubernetes manifests (kustomize) |
 
 A plugin may depend on the core, never the other way around. pnpm only lets a package import what its own `package.json` lists, so importing a plugin from the core fails.
 

@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 15
     env:
       NEXT_TELEMETRY_DISABLED: 1
-      REDIS_IMAGE: redis:8.2.3
+      REDIS_IMAGE: redis:8.2.13
       TEST_REDIS_URL: redis://127.0.0.1:6379
       TEST_REDIS_SERVER: /tmp/redis-server
     steps:
@@ -49,3 +49,15 @@ jobs:
           persist-credentials: false
       - name: 秘密情報が入っていないか調べる
         run: docker run --rm --volume "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git --no-banner --redact /repo
+
+  manifests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 配置定義を組み立て、Kubernetes の型に合うか調べる
+        run: |
+          kubectl kustomize deploy/example > /tmp/manifests.yaml
+          docker run --rm --volume /tmp:/work:ro ghcr.io/yannh/kubeconform:v0.8.0 -strict -summary -kubernetes-version 1.37.0 /work/manifests.yaml
