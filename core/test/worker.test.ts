@@ -4,7 +4,7 @@ import { newId } from "../src/id.ts";
 import type { ModelRequest } from "../src/ports.ts";
 import { buildPrompt, Worker, type WorkerOptions } from "../src/worker.ts";
 import { LostLeaseError, type RedisStore } from "../src/redis/store.ts";
-import { answer, cleanup, config, connect, model, say, texts, until } from "./helpers.ts";
+import { answer, cleanup, config, connect, model, say, stateOf, texts, until } from "./helpers.ts";
 
 async function startWorker(
   t: TestContext, store: RedisStore, run: Parameters<typeof model>[0], options: Partial<WorkerOptions> = {}, conf = config,
@@ -15,7 +15,7 @@ async function startWorker(
   return worker;
 }
 
-const idle = (store: RedisStore, threadId: string) => async () => !(await store.isActive(threadId));
+const idle = (store: RedisStore, threadId: string) => async () => (await stateOf(store, threadId)) === "idle";
 
 function waitForAbort({ signal }: ModelRequest): Promise<never> {
   return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
@@ -201,7 +201,7 @@ test("終了の合図の後は新しいタスクを取らず、途中のタス�
   release();
   await drained;
   assert.deepEqual(await texts(store, thread, "bot"), ["ok"]);
-  assert.equal(await store.isActive(waiting), true);
+  assert.equal(await stateOf(store, waiting), "queued");
   assert.equal(runs, 1);
 });
 

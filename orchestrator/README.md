@@ -2,7 +2,7 @@
 
 自宅の Kubernetes の Pod で常時動き、Bot（会話の司令役）としてモデルを呼ぶプログラムです。
 
-中心（[`core/`](../core/)）とプラグイン（[`plugins/`](../plugins/)）を組み合わせて動かします。画面、コンテナイメージ、Kubernetes の配置定義はまだありません。
+中心（[`core/`](../core/)）とプラグイン（[`plugins/`](../plugins/)）を組み合わせて動かします。コンテナイメージと Kubernetes の配置定義はまだありません。
 
 ## 動かす
 
@@ -10,8 +10,9 @@ Node.js 26 で `.ts` のまま実行します。型は `pnpm run check`（`tsc`�
 
 ```sh
 pnpm install
+pnpm run build
 cd orchestrator
-CONFIG_PATH=../config.yaml pnpm start
+CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 ```
 
 ## プラグインを足す
@@ -25,6 +26,8 @@ CONFIG_PATH=../config.yaml pnpm start
 
 - 記録を書き込む先は Redis だけです。本体（Redis の記録を後から永続化する保存先）へは、10 秒ごとか 500 件ごとにまとめて書き出します。
 - Pod を何個動かしても、同じ会話は 1 つずつ、別の会話は並行して進みます。Pod が落ちると、60 秒後に別の Pod が引き取ります。
+- 画面は Redis の写しを持ちます。`GET /api/changes` が、変化を起きた順に通し番号を付けて流します。通し番号は Redis の列の ID なので、接続が切れても、別の Pod につなぎ直しても、続きから受け取れます。
+- 画面のファイルも Orchestrator が配信します。`/chat/会話ID` は、どの会話でも同じ `chat.html` を返し、ID はブラウザが URL から読みます。
 - モデルと本体は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`config.example.yaml`](../config.example.yaml)）。
 
 ## 環境変数
@@ -34,6 +37,7 @@ CONFIG_PATH=../config.yaml pnpm start
 | `CONFIG_PATH` | 設定ファイルの場所。初期値は `config.yaml` |
 | `REDIS_URL` | 初期値は `redis://127.0.0.1:6379` |
 | `PORT` | 初期値は `8080` |
+| `SITE_DIR` | 書き出した画面（`web/out`）の場所。なければ `/api` だけを出す |
 | `ALLOWED_HOSTS` | ブラウザで開くときのホスト名とポート。カンマ区切り。初期値は `localhost:<PORT>,127.0.0.1:<PORT>` |
 | `LOG_LEVEL` | `debug`、`info`、`warning`、`error` など。初期値は `info` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |

@@ -53,7 +53,7 @@ test("空の Redis に本体から読み戻す。読み戻した記録は、も�
   const after = await connect(t);
   assert.equal(await restoreIfEmpty(after, backing), 3);
   assert.deepEqual(await texts(after, thread, "user"), ["A", "B"]);
-  assert.equal((await after.listThreads())[0]?.data.title, "A");
+  assert.equal((await after.viewThreads(await after.recentThreadIds(1)))[0]?.title, "A");
   assert.equal((await after.backlog()).count, 0);
   assert.equal(await restoreIfEmpty(after, backing), 0);
 

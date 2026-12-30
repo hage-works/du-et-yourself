@@ -3,6 +3,7 @@ import type { TestContext } from "node:test";
 import type { Config } from "../src/config.ts";
 import type { BackingStore, ModelPlugin, ModelRequest, ModelResult } from "../src/ports.ts";
 import type { StoredRecord } from "../src/records.ts";
+import type { ThreadState } from "../src/views.ts";
 import { newId } from "../src/id.ts";
 import { RedisStore } from "../src/redis/store.ts";
 
@@ -50,6 +51,10 @@ export async function say(store: RedisStore, text: string, threadId = newId(), i
     { table: "messages", id, data: { threadId, role: "user", text, createdAt: now } },
   ]);
   return threadId;
+}
+
+export async function stateOf(store: RedisStore, threadId: string): Promise<ThreadState | undefined> {
+  return (await store.viewThreads([threadId]))[0]?.state;
 }
 
 export async function texts(store: RedisStore, threadId: string, role: string): Promise<string[]> {

@@ -8,8 +8,19 @@
  *   終わる         → leases から外し、inbox に残りがあれば ready に並べ直す
  */
 
-/** 記録を書く関数。版の番号を付け、最新の値と、本体へ送る列（outbox）の両方に残す。 */
+/**
+ * 記録を書く関数。版の番号を付け、最新の値と、本体へ送る列（outbox）の両方に残す。
+ * 画面に見せるものは、変化の列（changes）にも足す。列に入れるのは「どれが変わったか」だけで、中身は読む側が取りに行く。
+ */
 const WRITE_RECORDS = `
+local function add_change(prefix, ...)
+  redis.call('XADD', prefix .. 'changes', 'MAXLEN', '~', 10000, '*', ...)
+end
+local function thread_changed(prefix, thread)
+  redis.call('HINCRBY', prefix .. 'lane:' .. thread, 'revision', 1)
+  add_change(prefix, 'type', 'threads', 'id', thread)
+  redis.call('PUBLISH', prefix .. 'changes', '')
+end
 local function write_records(prefix, now, records)
   for _, r in ipairs(records) do
     local key = prefix .. 'rec:' .. r.table .. ':' .. r.id
@@ -19,6 +30,7 @@ local function write_records(prefix, now, records)
       redis.call('ZADD', prefix .. i.key, i.score, r.id)
     end
     redis.call('XADD', prefix .. 'outbox', '*', 'table', r.table, 'id', r.id, 'version', version, 'at', now, 'json', r.json)
+    if r.table == 'messages' then add_change(prefix, 'type', 'messages', 'id', r.id) end
   end
 end
 local function now_ms()
@@ -27,10 +39,14 @@ local function now_ms()
 end
 `;
 
-/** ARGV: prefix, threadId, messageId, records。同じ messageId の 2 回目は何もしない。 */
+/**
+ * ARGV: prefix, threadId, messageId, records, create（会話を作るなら 1）
+ * 同じ messageId の 2 回目は何もせず 0。会話を作るときに同じ ID の会話があれば -1。
+ */
 export const SUBMIT = `${WRITE_RECORDS}
 local prefix, thread, message = ARGV[1], ARGV[2], ARGV[3]
 if redis.call('EXISTS', prefix .. 'rec:messages:' .. message) == 1 then return 0 end
+if ARGV[5] == '1' and redis.call('EXISTS', prefix .. 'rec:threads:' .. thread) == 1 then return -1 end
 write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
 local inbox = prefix .. 'inbox:' .. thread
 redis.call('RPUSH', inbox, message)
@@ -39,6 +55,7 @@ if not waiting and not redis.call('ZSCORE', prefix .. 'leases', thread) then
   redis.call('RPUSH', prefix .. 'ready', thread)
   redis.call('PUBLISH', prefix .. 'wake', '')
 end
+thread_changed(prefix, thread)
 return 1
 `;
 
@@ -70,6 +87,8 @@ else
 end
 local fence = redis.call('HINCRBY', lane, 'fence', 1)
 redis.call('ZADD', leases, now + ARGV[2], thread)
+redis.call('DEL', prefix .. 'draft:' .. thread)
+thread_changed(prefix, thread)
 local result = {thread, fence, task, attempt, redis.call('HGET', lane, 'stop') or ''}
 for _, m in ipairs(messages) do result[#result + 1] = m end
 return result
@@ -100,23 +119,67 @@ export const FINISH = `${WRITE_RECORDS}${CHECK_FENCE}
 write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
 redis.call('HDEL', lane, 'task', 'attempt', 'messages', 'stop')
 redis.call('ZREM', leases, thread)
+redis.call('DEL', prefix .. 'draft:' .. thread)
 if redis.call('LLEN', prefix .. 'inbox:' .. thread) > 0 then
   redis.call('RPUSH', prefix .. 'ready', thread)
   redis.call('PUBLISH', prefix .. 'wake', '')
 end
+thread_changed(prefix, thread)
 return 'ok'
 `;
 
+/** ARGV: prefix, threadId, fence, 文字, 答えの中での位置。答えの途中経過を足す。 */
+export const APPEND_DRAFT = `${WRITE_RECORDS}${CHECK_FENCE}
+redis.call('APPEND', prefix .. 'draft:' .. thread, ARGV[4])
+local task, attempt = unpack(redis.call('HMGET', lane, 'task', 'attempt'))
+add_change(prefix, 'type', 'text', 'thread', thread, 'task', task, 'attempt', attempt, 'offset', ARGV[5], 'text', ARGV[4])
+redis.call('PUBLISH', prefix .. 'changes', '')
+return 'ok'
+`;
+
+/** ARGV: prefix, threadId...。戻り値は会話ごとに id, 記録の JSON, 状態, 変わった回数。 */
+export const VIEW_THREADS = `
+local prefix, result = ARGV[1], {}
+for i = 2, #ARGV do
+  local thread = ARGV[i]
+  local json = redis.call('HGET', prefix .. 'rec:threads:' .. thread, 'json')
+  if json then
+    local state = 'idle'
+    if redis.call('ZSCORE', prefix .. 'leases', thread) then
+      state = redis.call('HGET', prefix .. 'lane:' .. thread, 'stop') and 'stopping' or 'running'
+    elseif redis.call('LLEN', prefix .. 'inbox:' .. thread) > 0 then
+      state = 'queued'
+    end
+    result[#result + 1] = {thread, json, state, redis.call('HGET', prefix .. 'lane:' .. thread, 'revision') or '0'}
+  end
+end
+return result
+`;
+
+/** ARGV: prefix, threadId...。戻り値は、答えている途中の会話ごとに id, タスクの ID, 何度目か, ここまでの文字。 */
+export const VIEW_DRAFTS = `
+local prefix, result = ARGV[1], {}
+for i = 2, #ARGV do
+  local text = redis.call('GET', prefix .. 'draft:' .. ARGV[i])
+  if text then
+    local lane = redis.call('HMGET', prefix .. 'lane:' .. ARGV[i], 'task', 'attempt')
+    result[#result + 1] = {ARGV[i], lane[1], lane[2], text}
+  end
+end
+return result
+`;
+
 /** ARGV: prefix, threadId。待っている指示を取り消し、実行中なら止める印を付ける。 */
-export const STOP = `
+export const STOP = `${WRITE_RECORDS}
 local prefix, thread = ARGV[1], ARGV[2]
 local dropped = redis.call('DEL', prefix .. 'inbox:' .. thread)
 redis.call('LREM', prefix .. 'ready', 0, thread)
 if redis.call('ZSCORE', prefix .. 'leases', thread) then
   redis.call('HSET', prefix .. 'lane:' .. thread, 'stop', '1')
   redis.call('PUBLISH', prefix .. 'stop', thread)
-  return 1
+  dropped = 1
 end
+thread_changed(prefix, thread)
 return dropped
 `;
 

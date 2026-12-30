@@ -2,6 +2,7 @@ packages:
   - core
   - plugins/*
   - orchestrator
+  - web
 
 catalog:
   "@logtape/logtape": 2.4.3
@@ -10,4 +11,6 @@ catalog:
 
 permissions:
   "@logtape/logtape":
+    skills: false
+  "@tanstack/react-db":
     skills: false

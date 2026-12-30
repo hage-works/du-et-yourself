@@ -1,0 +1,35 @@
+import type { BotView, Status, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
+
+/** Orchestrator が断った。つながらなかったときの例外とは区別する。 */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const TIMEOUT_MS = 20_000;
+
+async function request<T>(path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`/api/${path}`, {
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    ...(body !== undefined && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  if (response.ok) return (await response.json()) as T;
+  const { error } = (await response.json().catch(() => ({}))) as { error?: string };
+  throw new ApiError(response.status, error ?? `Orchestrator が ${response.status} を返しました`);
+}
+
+export const api = {
+  bots: () => request<BotView[]>("bots"),
+  status: () => request<Status>("status"),
+  thread: (id: string) => request<ThreadDetail>(`threads/${id}`),
+  createThread: (input: { threadId: string; botId: string; id: string; text: string }) => request<ThreadDetail>("threads", input),
+  addMessage: (threadId: string, input: { id: string; text: string }) => request<ThreadDetail>(`threads/${threadId}/messages`, input),
+  stop: (threadId: string) => request<{ thread: ThreadView }>(`threads/${threadId}/stop`, {}),
+};
+
+export function reasonOf(error: unknown): string {
+  return error instanceof ApiError ? error.message : "Orchestrator につながりませんでした";
+}

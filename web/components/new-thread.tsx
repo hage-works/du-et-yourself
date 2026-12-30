@@ -1,0 +1,38 @@
+"use client";
+
+import { safeRandomUUID } from "@tanstack/react-db";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { useBots } from "../lib/bots.ts";
+import { send } from "../lib/replica.ts";
+import { Composer } from "./composer.tsx";
+
+export function NewThread() {
+  const router = useRouter();
+  const { bots } = useBots();
+  const [chosen, setChosen] = useState<string | null>(null);
+  const botId = chosen ?? bots[0]?.id;
+  return (
+    <section className="new-thread">
+      <h1>新しい会話</h1>
+      <fieldset className="bots">
+        <legend>話す相手</legend>
+        {bots.map((bot) => (
+          <label key={bot.id}>
+            <input type="radio" name="bot" checked={bot.id === botId} onChange={() => setChosen(bot.id)} />
+            {bot.name}
+          </label>
+        ))}
+      </fieldset>
+      <Composer
+        label="最初の指示"
+        disabled={botId === undefined}
+        onSend={(text) => {
+          const threadId = safeRandomUUID();
+          send({ id: safeRandomUUID(), threadId, botId: botId!, text });
+          router.push(`/chat/${threadId}`);
+        }}
+      />
+    </section>
+  );
+}

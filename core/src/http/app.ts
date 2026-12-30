@@ -2,7 +2,10 @@ import { getLogger } from "@logtape/logtape";
 import type { Config } from "../config.ts";
 import { ID_PATTERN, newId } from "../id.ts";
 import type { Message, NewRecord, Thread } from "../records.ts";
+import type { BotView, Status, ThreadDetail, ThreadView } from "../views.ts";
 import { NotDurableError, type RedisStore } from "../redis/store.ts";
+import { changesResponse } from "./changes.ts";
+import type { Site } from "./site.ts";
 
 const log = getLogger(["du-et-yourself", "core", "http"]);
 
@@ -13,6 +16,8 @@ export type AppOptions = {
   allowedHosts: string[];
   /** Redis のメモリがこの割合を超えたら、新しい指示を断る。 */
   maxMemoryUse?: number;
+  /** 書き出した画面。なければ /api だけを出す。 */
+  site?: Site;
 };
 
 const MAX_TEXT = 100_000;
@@ -33,11 +38,13 @@ const SECURITY_HEADERS = {
 };
 
 /** 標準の Request を受けて Response を返す。実行環境の HTTP サーバーには依存しない。 */
-export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9 }: AppOptions) {
+export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9, site }: AppOptions) {
   return async function handle(request: Request): Promise<Response> {
     try {
       const response = await route(request);
-      for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value);
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+        if (!response.headers.has(name)) response.headers.set(name, value);
+      }
       return response;
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
@@ -55,20 +62,26 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9 }: A
     checkOrigin(request, url);
 
     const [api, resource, id, action, ...rest] = url.pathname.split("/").slice(1);
-    if (api !== "api" || rest.length > 0) throw new HttpError(404, "見つかりません");
+    if (api !== "api") {
+      const file = method === "GET" || method === "HEAD" ? site?.(request, url.pathname) : null;
+      if (file) return file;
+      throw new HttpError(404, "見つかりません");
+    }
+    if (rest.length > 0) throw new HttpError(404, "見つかりません");
     if (id === undefined) {
-      if (resource === "bots" && method === "GET") return json(config.bots.map(({ id, name }) => ({ id, name })));
+      if (resource === "bots" && method === "GET") return json(config.bots.map(({ id, name }): BotView => ({ id, name })));
       if (resource === "status" && method === "GET") return json(await status());
-      if (resource === "threads" && method === "GET") return json(await listThreads());
+      if (resource === "changes" && method === "GET") {
+        return changesResponse(store, request.headers.get("last-event-id") ?? url.searchParams.get("after"), request.signal);
+      }
       if (resource === "threads" && method === "POST") return json(await createThread(await body(request)), 201);
     } else if (resource === "threads") {
       if (!ID_PATTERN.test(id)) throw new HttpError(404, "見つかりません");
-      const thread = await store.get("threads", id);
+      const [thread] = await store.viewThreads([id]);
       if (!thread) throw new HttpError(404, "会話が見つかりません");
-      if (action === undefined && method === "GET") return json(await showThread(id, thread));
+      if (action === undefined && method === "GET") return json(await showThread(thread));
       if (action === "messages" && method === "POST") return json(await addMessage(id, await body(request)), 202);
-      if (action === "stop" && method === "POST") return json({ stopped: await stop(id) });
-      if (action === "events" && method === "GET") return events(id, request);
+      if (action === "stop" && method === "POST") return json({ thread: await stop(id) });
     }
     throw new HttpError(404, "見つかりません");
   }
@@ -85,7 +98,7 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9 }: A
     }
   }
 
-  async function status() {
+  async function status(): Promise<Status> {
     const day = new Intl.DateTimeFormat("en-CA", { timeZone: config.timeZone }).format(new Date());
     const [backlog, memoryUse, runs] = await Promise.all([
       store.backlog(),
@@ -99,106 +112,59 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9 }: A
     return { store: config.store.plugin, backlog, memoryUse, runs };
   }
 
-  async function listThreads() {
-    return (await store.listThreads()).map(({ id, data }) => threadView(id, data));
-  }
-
-  async function showThread(id: string, thread: Thread) {
-    // 先に位置を取る。後から取ると、間に届いた途中経過を見落とす。
-    const lastEventId = await store.lastEventId(id);
-    const [messages, active] = await Promise.all([store.listMessages(id), store.isActive(id)]);
-    return { ...threadView(id, thread), active, lastEventId, messages: messages.map(({ id, data }) => ({ id, ...data })) };
+  async function showThread(thread: ThreadView): Promise<ThreadDetail> {
+    return { thread, messages: (await store.listMessages(thread.id)).map(({ id, data }) => ({ id, ...data })) };
   }
 
   /** 最初の指示と一緒に会話を作る。ここより後に会話の記録を書くのは、タスクを取った Pod だけ。 */
   async function createThread(input: Record<string, unknown>) {
     const bot = config.bots.find((candidate) => candidate.id === input.botId);
     if (!bot) throw new HttpError(400, "Bot が見つかりません");
-    const { id: messageId, text } = instruction(input);
+    const { threadId } = input;
+    if (typeof threadId !== "string" || !ID_PATTERN.test(threadId)) throw new HttpError(400, "threadId に UUID を入れてください");
+    const { id, text } = instruction(input);
     const now = Date.now();
-    const threadId = newId(now);
-    const title = text.trim().split("\n")[0]!.slice(0, 60);
-    const thread: Thread = { botId: bot.id, title, createdAt: now, updatedAt: now };
-    const accepted = await submit(threadId, messageId, text, [{ table: "threads", id: threadId, data: thread }]);
-    // 同じ指示の再送なら、前に作った会話を返す。
-    return { id: accepted ? threadId : (await store.get("messages", messageId))?.threadId };
+    const thread: Thread = { botId: bot.id, title: titleOf(text), createdAt: now, updatedAt: now };
+    await submit(threadId, id, text, [{ table: "threads", id: threadId, data: thread }]);
+    return accepted(threadId, id);
   }
 
   async function addMessage(threadId: string, input: Record<string, unknown>) {
     const { id, text } = instruction(input);
     await submit(threadId, id, text, []);
-    return { id };
+    return accepted(threadId, id);
   }
 
-  async function submit(threadId: string, messageId: string, text: string, extra: NewRecord[]): Promise<boolean> {
+  async function accepted(threadId: string, messageId: string): Promise<ThreadDetail> {
+    const [[thread], messages] = await Promise.all([store.viewThreads([threadId]), store.viewMessages([messageId])]);
+    if (!thread) throw new HttpError(409, "この指示は、別の会話で受け付けています");
+    return { thread, messages };
+  }
+
+  async function submit(threadId: string, messageId: string, text: string, extra: NewRecord[]): Promise<void> {
     if (((await store.memoryUse()) ?? 0) > maxMemoryUse) {
       throw new HttpError(503, "Redis の空き容量が少ないので、新しい指示を受け付けていません");
     }
     const message: Message = { threadId, role: "user", text, createdAt: Date.now() };
-    const accepted = await store.submit(threadId, messageId, [...extra, { table: "messages", id: messageId, data: message }]);
-    if (accepted) await store.publishEvent(threadId, { type: "changed" });
+    const result = await store.submit(threadId, messageId, [...extra, { table: "messages", id: messageId, data: message }]);
+    if (result === "conflict") throw new HttpError(409, "同じ ID の会話がすでにあります");
     // 受け付けたと答えるのは、Redis のディスクに残ったと確かめてから。
     await store.confirmDurable();
-    return accepted;
   }
 
   async function stop(threadId: string) {
-    const stopped = await store.stop(threadId);
-    await store.publishEvent(threadId, { type: "changed" });
-    return stopped;
-  }
-
-  /** 途中経過を流す。切れたら、ブラウザが最後に受け取った位置を付けてつなぎ直す。どの Pod につながってもよい。 */
-  function events(threadId: string, request: Request): Response {
-    const requested = request.headers.get("last-event-id") ?? new URL(request.url).searchParams.get("after") ?? "";
-    let lastId = /^\d+-\d+$/.test(requested) ? requested : "0-0";
-    const encoder = new TextEncoder();
-    let close = () => {};
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        let sending = Promise.resolve();
-        let closed = false;
-        const send = () => {
-          sending = sending.then(async () => {
-            if (closed) return;
-            for (const { id, event } of await store.eventsAfter(threadId, lastId)) {
-              if (closed) return;
-              controller.enqueue(encoder.encode(`id: ${id}\ndata: ${JSON.stringify(event)}\n\n`));
-              lastId = id;
-            }
-          }).catch((error) => {
-            log.error("途中経過を送れませんでした", { threadId, error });
-            finish();
-          });
-        };
-        const ping = setInterval(() => controller.enqueue(encoder.encode(": ping\n\n")), 15_000);
-        let unsubscribe = async () => {};
-        const finish = () => {
-          if (closed) return;
-          closed = true;
-          clearInterval(ping);
-          void unsubscribe().catch(() => {});
-          try { controller.close(); } catch { /* 相手が先に閉じた */ }
-        };
-        close = finish;
-        request.signal.addEventListener("abort", finish, { once: true });
-        const off = await store.subscribe("events", (changed) => { if (changed === threadId) send(); });
-        if (closed) return void off();
-        unsubscribe = off;
-        send();
-      },
-      cancel() { close(); },
-    });
-    return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+    await store.stop(threadId);
+    await store.confirmDurable();
+    return (await store.viewThreads([threadId]))[0];
   }
 }
 
-function threadView(id: string, thread: Thread) {
-  const { botId, title, createdAt, updatedAt } = thread;
-  return { id, botId, title, createdAt, updatedAt };
+function titleOf(text: string): string {
+  // 絵文字などの途中で切らないように、文字ごとに分けて数える。
+  return Array.from(text.trim().split("\n")[0]!).slice(0, 60).join("");
 }
 
-/** id はブラウザが付ける。同じ id の指示は、何度届いても 1 回だけ受け付ける。 */
+/** 会話と指示の ID はブラウザが付ける。同じ id の指示は、何度届いても 1 回だけ受け付ける。 */
 function instruction({ id, text }: Record<string, unknown>): { id: string; text: string } {
   if (typeof id !== "string" || !ID_PATTERN.test(id)) throw new HttpError(400, "id に UUID を入れてください");
   if (typeof text !== "string" || text.trim() === "") throw new HttpError(400, "指示を書いてください");

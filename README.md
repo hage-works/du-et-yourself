@@ -14,9 +14,9 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `plugins/claude-pro/` | Model plugin: Claude, through the Claude Agent SDK |
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
 | `orchestrator/` | The program that runs in the cluster. Puts the core and the plugins together |
-| `web/` (next pull request) | Web UI. A static export of Next.js, served by the Orchestrator |
+| `web/` | Web UI. A static export of Next.js, served by the Orchestrator |
 | `deploy/` (planned) | Kubernetes manifests (kustomize) |
 
 A plugin may depend on the core, never the other way around. pnpm only lets a package import what its own `package.json` lists, so importing a plugin from the core fails.
 
-Requires Node.js 26 and pnpm. Run `pnpm install` once at the root. `pnpm run check` type-checks and `pnpm test` runs the tests.
+Requires Node.js 26 and pnpm. Run `pnpm install` once at the root. `pnpm run check` type-checks, `pnpm run build` exports the web UI to `web/out`, and `pnpm test` runs the tests.
