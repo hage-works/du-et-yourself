@@ -41,7 +41,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | `ALLOWED_HOSTS` | ブラウザで開くときのホスト名とポート。カンマ区切り。初期値は `localhost:<PORT>,127.0.0.1:<PORT>` |
 | `LOG_LEVEL` | `debug`、`info`、`warning`、`error` など。初期値は `info` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |
-| `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`GOOGLE_REFRESH_TOKEN` | 秘密。本体に `sheets` を選んだときだけ使う。`GOOGLE_REFRESH_TOKEN` は [`plugins/sheets/src/authorize.ts`](../plugins/sheets/src/authorize.ts) を手元で動かして作る |
+| `GOOGLE_SERVICE_ACCOUNT_KEY` | 秘密。本体に `sheets` を選んだときだけ使う。Google のサービスアカウントの鍵（JSON の全体）。作り方は [`plugins/sheets/README.md`](../plugins/sheets/README.md) |
 | `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |
 
 Redis は 7.2 以降で、`appendonly yes`、`appendfsync everysec`、`maxmemory-policy noeviction` にします。

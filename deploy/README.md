@@ -14,7 +14,10 @@ Orchestrator の Pod 2 つと Redis 1 つを、名前空間 `du-et-yourself` に
 1. `example/` を自分のリポジトリに写し、`REPLACE` と書いた所を直す。イメージの版と `base/` の版は、同じコミットの SHA にする。`config.yaml` で Bot、モデル、本体を選ぶ。
 2. 秘密の値を Secret `orchestrator` にする。中身は [`orchestrator/README.md`](../orchestrator/README.md) の「環境変数」で「秘密」と書いたもの。Sealed Secrets を使うなら、次のように暗号化したファイルだけを Git に置く。
 
+   `sheets` の鍵の JSON は、改行を消して 1 行で `orchestrator.env` に入れる。
+
    ```sh
+   echo "GOOGLE_SERVICE_ACCOUNT_KEY=$(tr -d '\n' < key.json)" >> orchestrator.env
    kubectl create secret generic orchestrator --namespace du-et-yourself \
      --from-env-file=orchestrator.env --dry-run=client --output yaml \
      | kubeseal --format yaml > orchestrator-sealedsecret.yaml

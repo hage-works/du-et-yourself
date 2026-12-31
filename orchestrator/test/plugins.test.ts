@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import type { Config } from "@du-et-yourself/core/config";
 import type { PluginContext } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import { createBackingStore, createModels } from "../src/plugins.ts";
 
+const serviceAccount = JSON.stringify({
+  type: "service_account", client_email: "bot@example.iam.gserviceaccount.com", private_key_id: "key1",
+  private_key: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
+});
+
 const context: PluginContext = {
-  env: (name) => name,
+  env: (name) => (name === "GOOGLE_SERVICE_ACCOUNT_KEY" ? serviceAccount : name),
   timeZone: "Asia/Tokyo",
   sessions: { appendSession: async () => {}, loadSession: async () => [] },
 };
@@ -16,7 +22,7 @@ function config(model: string, store: Config["store"]): Config {
 }
 
 test("config.yaml に書いた名前でプラグインを選ぶ", () => {
-  const chosen = config("claude-pro", { plugin: "sheets", settings: { titlePrefix: "x" } });
+  const chosen = config("claude-pro", { plugin: "sheets", settings: { spreadsheetId: "x" } });
   assert.equal(createModels(chosen, context).get("main")?.name, "claude-pro");
   assert.equal(createBackingStore(chosen, context)?.name, "sheets");
   assert.equal(createBackingStore(config("claude-pro", { plugin: "none", settings: {} }), context), null);

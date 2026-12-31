@@ -23,6 +23,7 @@ bots:
       確かめていないことは、確かめていないと書いてください。
 
 # 本体。Redis の記録を後から永続化する保存先。
+# 先に空のスプレッドシートを作り、サービスアカウントに編集者として共有しておく（plugins/sheets/README.md）。
 store:
   plugin: sheets
-  titlePrefix: du-et-yourself
+  spreadsheetId: REPLACE

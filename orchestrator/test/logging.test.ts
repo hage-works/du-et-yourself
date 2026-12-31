@@ -37,6 +37,14 @@ test("秘密の値は伏せる", () => {
   assert.doesNotThrow(() => JSON.parse(line));
 });
 
+test("秘密鍵は、値の一部だけが混ざっても伏せる", () => {
+  const lines = capture();
+  const mark = (word: string) => `-----${word} PRIVATE KEY-----`;
+  log.info("鍵", { key: `${mark("BEGIN")}\nabc123\n${mark("END")}\n`, after: "残る" });
+  assert.equal(lines.join("").includes("abc123"), false);
+  assert.equal(JSON.parse(lines[0]!).after, "残る");
+});
+
 test("LOG_LEVEL より細かいログは出さない", () => {
   const lines = capture("warning");
   log.info("出ない");

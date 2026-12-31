@@ -30,6 +30,8 @@ export function configureLogging(level: string, write: (line: string) => void = 
 
 function hide(line: string): string {
   for (const secret of secrets) line = line.replaceAll(secret, "[伏せた値]");
+  // 環境変数の値（JSON）の一部として入っている秘密鍵。
+  line = line.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gs, "[伏せた値]");
   // 環境変数の値から作られる、期限の短いトークン（Google の access token）と、Claude のトークン。
   return line.replace(/\b(?:ya29\.|sk-ant-)[\w.-]+/g, "[伏せた値]");
 }
