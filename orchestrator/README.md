@@ -2,7 +2,7 @@
 
 自宅の Kubernetes の Pod で常時動き、Bot（会話の司令役）としてモデルを呼ぶプログラムです。
 
-中心（[`core/`](../core/)）とプラグイン（[`plugins/`](../plugins/)）を組み合わせて動かします。コンテナイメージと Kubernetes の配置定義はまだありません。
+中心（[`core/`](../core/)）とプラグイン（[`plugins/`](../plugins/)）を組み合わせて動かします。コンテナイメージはまだありません。Kubernetes の配置定義は [`deploy/`](../deploy/README.md) にあります。
 
 ## 動かす
 
@@ -28,7 +28,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - Pod を何個動かしても、同じ会話は 1 つずつ、別の会話は並行して進みます。Pod が落ちると、60 秒後に別の Pod が引き取ります。
 - 画面は Redis の写しを持ちます。`GET /api/changes` が、変化を起きた順に通し番号を付けて流します。通し番号は Redis の列の ID なので、接続が切れても、別の Pod につなぎ直しても、続きから受け取れます。
 - 画面のファイルも Orchestrator が配信します。`/chat/会話ID` は、どの会話でも同じ `chat.html` を返し、ID はブラウザが URL から読みます。
-- モデルと本体は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`config.example.yaml`](../config.example.yaml)）。
+- モデルと本体は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
 
 ## 環境変数
 

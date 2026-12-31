@@ -1,0 +1,26 @@
+# 使う側の見本。自分のリポジトリに写し、REPLACE と書いた所を直す。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: du-et-yourself
+resources:
+  # 自分のリポジトリでは、版（コミットの SHA）を固定して参照する。
+  #   https://github.com/hage-works/du-et-yourself//deploy/base?ref=REPLACE
+  - ../base
+  # 秘密の値。Git には、暗号化した SealedSecret だけを置く。
+  # - orchestrator-sealedsecret.yaml
+images:
+  - name: ghcr.io/hage-works/du-et-yourself
+    newTag: REPLACE
+configMapGenerator:
+  - name: orchestrator-config
+    files:
+      - config.yaml
+patches:
+  # 既定の StorageClass がないクラスタでは、名前を書く。
+  - target:
+      kind: StatefulSet
+      name: redis
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: local-path

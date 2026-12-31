@@ -1,0 +1,16 @@
+# Du et Yourself の配置定義。ConfigMap「orchestrator-config」と Secret「orchestrator」は、使う側で用意する（../README.md）。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: du-et-yourself
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: du-et-yourself
+resources:
+  - namespace.yaml
+  - redis.yaml
+  - orchestrator.yaml
+  - network-policy.yaml
+configMapGenerator:
+  - name: redis-config
+    files:
+      - redis.conf
