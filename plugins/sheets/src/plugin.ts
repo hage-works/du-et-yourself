@@ -6,114 +6,80 @@ import { fromRow, HEADER, isTable, toRow } from "./rows.ts";
 
 const log = getLogger(["du-et-yourself", "plugin", "sheets"]);
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
-const DRIVE = "https://www.googleapis.com/drive/v3/files";
+
+/** 読み戻すとき、1 回に読む行数。Google が 1 回の応答にかけられる時間（180 秒）に収める。 */
+const ROWS_PER_READ = 2_000;
 
 export type SheetsOptions = {
   google: GoogleClient;
-  /** ファイルの名前の先頭。後ろに年月が付く。 */
-  titlePrefix: string;
+  /** 書き込む先のファイル。作ること、共有、容量の管理は、このプラグインの外で行う。 */
+  spreadsheetId: string;
   /** 行の署名に使う鍵。 */
   signingKey: string;
-  /** 月の区切りに使うタイムゾーン。 */
-  timeZone: string;
 };
 
-type Book = { id: string; sheets: Map<string, number> };
-type SheetList = { sheets: { properties: { sheetId: number; title: string } }[] };
+type Tab = { sheetId: number; rowCount: number };
+type Tabs = Map<string, Tab>;
+type SheetList = { sheets: { properties: { sheetId: number; title: string; gridProperties?: { rowCount?: number } } }[] };
 
-/** 記録を Google スプレッドシートに書き出す。1 か月に 1 ファイル、テーブル 1 つがシート 1 枚。 */
+/** 記録を、渡された 1 つの Google スプレッドシートに書き出す。テーブル 1 つがシート 1 枚。 */
 export function sheets(options: SheetsOptions): BackingStore {
-  const { google, titlePrefix, signingKey, timeZone } = options;
-  const books = new Map<string, Book>();
+  const { google, spreadsheetId, signingKey } = options;
+  const file = `${SHEETS}/${spreadsheetId}`;
+  let opened: Tabs | undefined;
   /** 前回の結果が分からないとき true。同じ行を足さないように、送る前にシートを確かめる。 */
   let unsure = true;
 
-  const monthOf = (at: number) =>
-    new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit" }).format(at);
-
-  async function listBooks(month?: string): Promise<{ id: string; month: string }[]> {
-    const marker = { key: "deyStore", value: titlePrefix };
-    const conditions = [marker, ...(month ? [{ key: "deyMonth", value: month }] : [])]
-      .map(({ key, value }) => `appProperties has { key='${key}' and value='${value.replace(/[\\']/g, "\\$&")}' }`);
-    const found: { id: string; month: string }[] = [];
-    let pageToken = "";
-    do {
-      const search = new URLSearchParams({
-        q: [...conditions, "trashed = false"].join(" and "),
-        fields: "nextPageToken,files(id,appProperties)",
-        orderBy: "createdTime",
-        ...(pageToken && { pageToken }),
-      });
-      const page = await google.call<{ nextPageToken?: string; files: { id: string; appProperties: { deyMonth: string } }[] }>(
-        "GET", `${DRIVE}?${search}`,
-      );
-      found.push(...page.files.map((file) => ({ id: file.id, month: file.appProperties.deyMonth })));
-      pageToken = page.nextPageToken ?? "";
-    } while (pageToken);
-    return found;
+  async function readTabs(): Promise<Tabs> {
+    const { sheets } = await google.call<SheetList>("GET", `${file}?fields=sheets.properties(sheetId,title,gridProperties.rowCount)`);
+    return new Map(sheets.map(({ properties: { title, sheetId, gridProperties } }) => [title, { sheetId, rowCount: gridProperties?.rowCount ?? 0 }]));
   }
 
-  async function readBook(id: string): Promise<Book> {
-    const { sheets } = await google.call<SheetList>("GET", `${SHEETS}/${id}?fields=sheets.properties(sheetId,title)`);
-    return { id, sheets: new Map(sheets.map(({ properties }) => [properties.title, properties.sheetId])) };
-  }
-
-  /** その月のファイルを開く。なければ作り、足りないシートも足す。 */
-  async function openBook(month: string): Promise<Book> {
-    const cached = books.get(month);
-    if (cached) return cached;
-    let id = (await listBooks(month))[0]?.id;
-    if (!id) {
-      const created = await google.call<{ id: string }>("POST", `${DRIVE}?fields=id`, {
-        name: `${titlePrefix} ${month}`,
-        mimeType: "application/vnd.google-apps.spreadsheet",
-        appProperties: { deyStore: titlePrefix, deyMonth: month },
-      });
-      id = created.id;
-    }
-    let book = await readBook(id);
-    const missing = TABLE_NAMES.filter((name) => !book.sheets.has(name));
+  /** ファイルを開く。空のファイルを渡されてもよいように、足りないシートを足す。 */
+  async function openTabs(): Promise<Tabs> {
+    if (opened) return opened;
+    let tabs = await readTabs();
+    const missing = TABLE_NAMES.filter((name) => !tabs.has(name));
     if (missing.length > 0) {
-      const firstId = Math.max(0, ...book.sheets.values()) + 1;
-      await google.call("POST", `${SHEETS}/${id}:batchUpdate`, {
+      const firstId = Math.max(0, ...[...tabs.values()].map((tab) => tab.sheetId)) + 1;
+      await google.call("POST", `${file}:batchUpdate`, {
         requests: missing.flatMap((title, index) => [
           { addSheet: { properties: { sheetId: firstId + index, title, gridProperties: { frozenRowCount: 1, columnCount: HEADER.length } } } },
           appendCells(firstId + index, [HEADER]),
         ]),
       });
-      book = await readBook(id);
+      tabs = await readTabs();
     }
-    books.set(month, book);
-    return book;
+    opened = tabs;
+    return tabs;
   }
 
-  async function readRows(bookId: string, range: string): Promise<string[][]> {
+  async function readRows(range: string): Promise<string[][]> {
     const { values } = await google.call<{ values?: string[][] }>(
-      "GET", `${SHEETS}/${bookId}/values/${encodeURIComponent(range)}?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE`,
+      "GET", `${file}/values/${encodeURIComponent(range)}?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE`,
     );
     return values ?? [];
   }
 
-  async function alreadyWritten(book: Book, records: StoredRecord[]): Promise<Set<string>> {
+  async function alreadyWritten(records: StoredRecord[]): Promise<Set<string>> {
     const written = new Set<string>();
     for (const table of new Set(records.map((record) => record.table))) {
-      for (const [id, version] of await readRows(book.id, `${table}!C2:D`)) written.add(`${table}:${id}:${version}`);
+      for (const [id, version] of await readRows(`${table}!C2:D`)) written.add(`${table}:${id}:${version}`);
     }
     return written;
   }
 
-  async function appendTo(month: string, records: StoredRecord[]): Promise<void> {
-    const book = await openBook(month);
-    const written = unsure ? await alreadyWritten(book, records) : new Set<string>();
+  async function write(records: StoredRecord[]): Promise<void> {
+    const tabs = await openTabs();
+    const written = unsure ? await alreadyWritten(records) : new Set<string>();
     const fresh = records.filter((record) => !written.has(`${record.table}:${record.id}:${record.version}`));
     if (fresh.length === 0) return;
-    const byTable = Map.groupBy(fresh, (record) => record.table);
     // 1 回の batchUpdate は、すべて書けるか、何も書けないかのどちらかになる。
-    await google.call("POST", `${SHEETS}/${book.id}:batchUpdate`, {
-      requests: [...byTable].map(([table, rows]) => {
-        const sheetId = book.sheets.get(table);
-        if (sheetId === undefined) throw new Error(`シート ${table} がありません`);
-        return appendCells(sheetId, rows.map((record) => toRow(record, signingKey)));
+    await google.call("POST", `${file}:batchUpdate`, {
+      requests: [...Map.groupBy(fresh, (record) => record.table)].map(([table, rows]) => {
+        const tab = tabs.get(table);
+        if (!tab) throw new Error(`シート ${table} がありません`);
+        return appendCells(tab.sheetId, rows.map((record) => toRow(record, signingKey)));
       }),
     });
   }
@@ -125,12 +91,12 @@ export function sheets(options: SheetsOptions): BackingStore {
 
     async append(records) {
       try {
-        for (const [month, rows] of Map.groupBy(records, (record) => monthOf(record.at))) await appendTo(month, rows);
+        await write(records);
         unsure = false;
       } catch (error) {
         unsure = true;
-        // ファイルやシートを人が消した場合に備えて、開き直す。
-        books.clear();
+        // シートを人が消した場合に備えて、開き直す。
+        opened = undefined;
         throw error;
       }
     },
@@ -138,11 +104,12 @@ export function sheets(options: SheetsOptions): BackingStore {
     async *load() {
       const latest = new Map<string, StoredRecord>();
       let altered = 0;
-      for (const { id } of await listBooks()) {
-        const book = await readBook(id);
-        for (const table of book.sheets.keys()) {
-          if (!isTable(table)) continue;
-          for (const row of await readRows(id, `${table}!A2:ZZ`)) {
+      for (const [table, { rowCount }] of await readTabs()) {
+        if (!isTable(table)) continue;
+        for (let first = 2; first <= rowCount; first += ROWS_PER_READ) {
+          const last = Math.min(first + ROWS_PER_READ - 1, rowCount);
+          for (const row of await readRows(`${table}!A${first}:ZZ${last}`)) {
+            if (row.length === 0) continue;
             const record = fromRow(table, row, signingKey);
             if (!record) {
               altered += 1;

@@ -1,21 +1,20 @@
 import type { BackingStoreFactory } from "@du-et-yourself/core/ports";
-import { known, text } from "@du-et-yourself/core/settings";
-import { GoogleClient } from "./google.ts";
+import { ConfigError, known, text } from "@du-et-yourself/core/settings";
+import { GoogleClient, parseServiceAccount } from "./google.ts";
 import { sheets } from "./plugin.ts";
 
 const factory: BackingStoreFactory = {
   name: "sheets",
-  create(settings, { env, timeZone }) {
-    known(settings, ["titlePrefix"], "store");
+  create(settings, { env }) {
+    known(settings, ["spreadsheetId"], "store");
+    const spreadsheetId = text(settings.spreadsheetId, "store.spreadsheetId");
+    if (!/^[\w-]+$/.test(spreadsheetId)) {
+      throw new ConfigError("store.spreadsheetId には、URL の /d/ と /edit の間の ID だけを書いてください");
+    }
     return sheets({
-      google: new GoogleClient({
-        clientId: env("GOOGLE_CLIENT_ID"),
-        clientSecret: env("GOOGLE_CLIENT_SECRET"),
-        refreshToken: env("GOOGLE_REFRESH_TOKEN"),
-      }),
-      titlePrefix: text(settings.titlePrefix, "store.titlePrefix"),
+      google: new GoogleClient(parseServiceAccount(env("GOOGLE_SERVICE_ACCOUNT_KEY"))),
+      spreadsheetId,
       signingKey: env("RECORD_SIGNING_KEY"),
-      timeZone,
     });
   },
 };
