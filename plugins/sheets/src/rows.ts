@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { TABLE_NAMES, type StoredRecord, type TableName } from "@du-et-yourself/core/records";
+import { localTime } from "@du-et-yourself/core/time";
 
 /** 1 セルの上限は 50,000 文字。長い JSON は右の列へ続ける。 */
 const CELL_CHARS = 40_000;
@@ -13,7 +14,7 @@ export function isTable(name: string): name is TableName {
 
 export function toRow(record: StoredRecord, key: string): string[] {
   const row = [
-    new Date(record.at).toISOString(), summaryOf(record), record.id, String(record.version), sign(record, key),
+    localTime(record.at), summaryOf(record), record.id, String(record.version), sign(record, key),
   ];
   for (let i = 0; i < record.json.length; i += CELL_CHARS) row.push(record.json.slice(i, i + CELL_CHARS));
   return row;

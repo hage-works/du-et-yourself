@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import {
   ansiColorFormatter, configureSync, getJsonLinesFormatter, parseLogLevel, type LogRecord, type TextFormatter,
 } from "@logtape/logtape";
+import { localTime } from "@du-et-yourself/core/time";
 
 const secrets = new Set<string>();
 
@@ -16,7 +17,7 @@ export function hideInLogs(value: string | undefined): void {
 /** ログの出し方を決めるのは、ここだけ。中心とプラグインは getLogger() で書くだけで、出し先を知らない。 */
 export function configureLogging(level: string, write: (line: string) => void = (line) => void process.stdout.write(line)): void {
   // 人が端末で見るときは読みやすい形、Pod では 1 行に 1 つの JSON。
-  const format: TextFormatter = process.stdout.isTTY ? ansiColorFormatter : getJsonLinesFormatter({ properties: "flatten" });
+  const format: TextFormatter = process.stdout.isTTY ? ansiColorFormatter : jsonLine;
   configureSync({
     reset: true,
     contextLocalStorage: new AsyncLocalStorage<Record<string, unknown>>(),
@@ -26,6 +27,13 @@ export function configureLogging(level: string, write: (line: string) => void = 
       { category: ["logtape", "meta"], lowestLevel: "warning", sinks: ["stdout"] },
     ],
   });
+}
+
+const toJson = getJsonLinesFormatter({ properties: "flatten" });
+
+/** LogTape は時刻を必ず UTC で書くので、コンテナのタイムゾーンに直す。 */
+function jsonLine(record: LogRecord): string {
+  return toJson(record).replace(/^\{"@timestamp":"[^"]*"/, `{"@timestamp":"${localTime(record.timestamp)}"`);
 }
 
 function hide(line: string): string {

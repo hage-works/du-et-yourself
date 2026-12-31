@@ -27,6 +27,15 @@ test("1 行に 1 つの JSON で出し、どのタスクかが付く", async () 
   assert.match(entry.error.stack, /logging\.test\.ts/);
 });
 
+test("時刻はコンテナのタイムゾーンで書く", (t) => {
+  const before = process.env.TZ;
+  t.after(() => { if (before === undefined) delete process.env.TZ; else process.env.TZ = before; });
+  process.env.TZ = "Asia/Tokyo";
+  const lines = capture();
+  log.info("値");
+  assert.match(JSON.parse(lines[0]!)["@timestamp"], /^\d{4}-\d\d-\d\dT[\d:.]+\+09:00$/);
+});
+
 test("秘密の値は伏せる", () => {
   const lines = capture();
   hideInLogs('p"ass\\word');

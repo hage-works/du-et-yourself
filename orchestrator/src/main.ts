@@ -3,6 +3,7 @@ import { getLogger } from "@logtape/logtape";
 import { parseConfig } from "@du-et-yourself/core/config";
 import { Flusher, restoreIfEmpty } from "@du-et-yourself/core/flusher";
 import type { PluginContext } from "@du-et-yourself/core/ports";
+import { checkTimeZone } from "@du-et-yourself/core/time";
 import { Worker } from "@du-et-yourself/core/worker";
 import { createApp } from "@du-et-yourself/core/http/app";
 import { createNodeServer } from "@du-et-yourself/core/http/node";
@@ -24,6 +25,7 @@ process.on("uncaughtException", (error) => {
   process.exit(1);
 });
 
+checkTimeZone(process.env.TZ);
 const config = parseConfig(await readFile(env("CONFIG_PATH", "config.yaml"), "utf8"));
 const port = Number(env("PORT", "8080"));
 const redisUrl = env("REDIS_URL", "redis://127.0.0.1:6379");
@@ -36,7 +38,6 @@ const context: PluginContext = {
     hideInLogs(value);
     return value;
   },
-  timeZone: config.timeZone,
   sessions: store,
 };
 const backing = createBackingStore(config, context);
@@ -58,7 +59,7 @@ const server = createNodeServer(handle);
 
 await worker.start();
 flusher?.start();
-server.listen(port, () => log.info("Orchestrator を始めました", { port }));
+server.listen(port, () => log.info("Orchestrator を始めました", { port, timeZone: Temporal.Now.timeZoneId() }));
 
 let stopping = false;
 async function shutdown(): Promise<void> {

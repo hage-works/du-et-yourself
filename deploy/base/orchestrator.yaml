@@ -66,6 +66,8 @@ spec:
             - name: REDIS_URL
               value: redis://redis:6379
           envFrom:
+            - configMapRef:
+                name: time-zone
             - secretRef:
                 name: orchestrator
           ports:

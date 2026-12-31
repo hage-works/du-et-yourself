@@ -6,6 +6,7 @@ import type { BotConfig, Config, ModelConfig } from "./config.ts";
 import { newId } from "./id.ts";
 import type { ModelPlugin, ModelResult } from "./ports.ts";
 import type { Message, NewRecord, Task, Thread } from "./records.ts";
+import { today } from "./time.ts";
 
 const log = getLogger(["du-et-yourself", "core", "worker"]);
 
@@ -126,8 +127,7 @@ export class Worker {
       return this.end(claim, thread, task, "failed", `Bot「${thread.botId}」が config.yaml にありません。`);
     }
 
-    const day = new Intl.DateTimeFormat("en-CA", { timeZone: this.config.timeZone }).format(new Date());
-    if (!(await this.store.reserveRun(day, bot.llm, model.maxRunsPerDay))) {
+    if (!(await this.store.reserveRun(today(), bot.llm, model.maxRunsPerDay))) {
       return this.end(claim, thread, task, "limited", `今日の上限（${model.maxRunsPerDay} 回）に達したので、実行しませんでした。`);
     }
 
@@ -201,7 +201,7 @@ export class Worker {
     if (abort.signal.aborted) return this.end(claim, thread, task, "stopped", "停止しました。", [call]);
     if (result.kind === "limited") {
       const until = result.resetsAt
-        ? `${new Intl.DateTimeFormat("ja-JP", { timeZone: this.config.timeZone, dateStyle: "short", timeStyle: "short" }).format(result.resetsAt)} に戻ります。`
+        ? `${new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "short" }).format(result.resetsAt)} に戻ります。`
         : "";
       return this.end(claim, thread, task, "limited", `モデルの利用枠を使い切りました。${until}`, [call]);
     }

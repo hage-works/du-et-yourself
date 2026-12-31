@@ -39,6 +39,9 @@ spec:
         - name: redis
           image: redis:8.2.13
           args: [redis-server, /etc/redis/redis.conf]
+          envFrom:
+            - configMapRef:
+                name: time-zone
           ports:
             - name: redis
               containerPort: 6379

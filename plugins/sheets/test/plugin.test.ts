@@ -84,6 +84,21 @@ test("書き出した記録を、そのまま読み戻せる。長い記録と�
   assert.ok(google.tabs.get("messages")?.rows.every((row) => row.every((cell) => cell.length <= 50_000)));
 });
 
+test("日時はコンテナのタイムゾーンで書く。以前の UTC の行も読み戻せる", async (t) => {
+  const before = process.env.TZ;
+  t.after(() => { if (before === undefined) delete process.env.TZ; else process.env.TZ = before; });
+  const google = new FakeGoogle();
+  const at = Date.UTC(2026, 11, 31, 17, 26, 51, 120);
+  process.env.TZ = "UTC";
+  await plugin(google).append([message("1", "A", 1, at)]);
+  process.env.TZ = "Asia/Tokyo";
+  await plugin(google).append([message("2", "B", 1, at)]);
+  assert.deepEqual(google.tabs.get("messages")?.rows.slice(1).map((row) => row[0]), ["2026-12-31T17:26:51.120+00:00", "2027-01-01T02:26:51.120+09:00"]);
+  // これまでの版は、末尾に Z を付けた UTC で書いていた。
+  google.tabs.get("messages")!.rows[1]![0] = "2026-12-31T17:26:51.120Z";
+  assert.deepEqual((await loadAll(plugin(google))).map((record) => record.at), [at, at]);
+});
+
 test("同じ記録は最新の版だけを読み戻す", async () => {
   const google = new FakeGoogle();
   await plugin(google).append([message("1", "古い", 1), message("1", "新しい", 2)]);
@@ -149,7 +164,7 @@ test("サービスアカウントの鍵で署名して、アクセストーク�
 
 test("鍵や ID の形が違うときは、始める前に断る。鍵の中身はエラーに載せない", () => {
   const create = (key: string, spreadsheetId: string) =>
-    factory.create({ spreadsheetId }, { env: () => key, timeZone: "UTC", sessions: { appendSession: async () => {}, loadSession: async () => [] } });
+    factory.create({ spreadsheetId }, { env: () => key, sessions: { appendSession: async () => {}, loadSession: async () => [] } });
   assert.equal(create(KEY, "book-1").name, "sheets");
   assert.throws(() => create(KEY, "https://docs.google.com/spreadsheets/d/book-1/edit"), /spreadsheetId/);
   for (const broken of ["秘密の中身", KEY.slice(0, 300), JSON.stringify({ type: "authorized_user" })]) {

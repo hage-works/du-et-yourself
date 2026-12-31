@@ -13,12 +13,11 @@ const serviceAccount = JSON.stringify({
 
 const context: PluginContext = {
   env: (name) => (name === "GOOGLE_SERVICE_ACCOUNT_KEY" ? serviceAccount : name),
-  timeZone: "Asia/Tokyo",
   sessions: { appendSession: async () => {}, loadSession: async () => [] },
 };
 
 function config(model: string, store: Config["store"]): Config {
-  return { timeZone: "Asia/Tokyo", bots: [], models: { main: { plugin: model, model: "m", maxRunsPerDay: 1 } }, store };
+  return { bots: [], models: { main: { plugin: model, model: "m", maxRunsPerDay: 1 } }, store };
 }
 
 test("config.yaml に書いた名前でプラグインを選ぶ", () => {

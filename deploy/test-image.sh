@@ -17,7 +17,6 @@ cleanup() {
 trap cleanup EXIT
 
 cat > "${config}/config.yaml" <<'YAML'
-timeZone: Asia/Tokyo
 models:
   claude: { plugin: claude-pro, model: claude-opus-5-6, maxRunsPerDay: 1 }
 bots:
@@ -34,6 +33,7 @@ docker run --detach --name "${name}" --network "${name}" "${limits[@]}" \
   --env CONFIG_PATH=/etc/du-et-yourself/config.yaml \
   --env REDIS_URL="redis://${name}-redis:6379" \
   --env CLAUDE_CODE_OAUTH_TOKEN=dummy \
+  --env TZ=Asia/Tokyo \
   --publish 127.0.0.1::8080 "${image}" >/dev/null
 
 address="$(docker port "${name}" 8080/tcp)"
@@ -48,6 +48,10 @@ if ! get /healthz >/dev/null; then
   exit 1
 fi
 echo "起動した"
+
+test "$(docker exec "${name}" date +%z)" = +0900
+docker logs "${name}" 2>&1 | grep '"timeZone":"Asia/Tokyo"' | grep --quiet '^{"@timestamp":"[^"]*+09:00"'
+echo "TZ で決めたタイムゾーンで動いている"
 
 for path in / /chat/01234567-89ab-7def-8123-456789abcdef; do
   page="$(get "${path}")"

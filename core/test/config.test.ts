@@ -15,7 +15,6 @@ test("見本の config.yaml を読める", () => {
 for (const [name, from, to] of [
   ["書き間違えた設定", "maxRunsPerDay", "maxRunPerDay"],
   ["ないモデルを指す Bot", "llm: claude", "llm: gemini"],
-  ["使えないタイムゾーン", "Asia/Tokyo", "Asia/Nowhere"],
 ] as const) {
   test(`${name}は、始める前に断る`, () => {
     assert.throws(() => parseConfig(example.replace(from, to)), ConfigError);

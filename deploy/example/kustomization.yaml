@@ -12,6 +12,11 @@ images:
   - name: ghcr.io/hage-works/du-et-yourself
     newTag: REPLACE
 configMapGenerator:
+  # 全コンテナのタイムゾーン。1 日の区切り、記録の日時、ログ、Bot が答える今日の日付が、これで決まる。
+  - name: time-zone
+    behavior: merge
+    literals:
+      - TZ=Asia/Tokyo
   - name: orchestrator-config
     files:
       - config.yaml
