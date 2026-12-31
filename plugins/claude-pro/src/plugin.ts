@@ -59,6 +59,8 @@ function optionsFor(
     // 渡すのは必要なものだけ。API キーを渡すと、契約の利用枠ではなく従量課金になる。
     env: {
       PATH: process.env.PATH,
+      // Claude Code は、この時刻で今日の日付をモデルに伝える。
+      TZ: process.env.TZ,
       HOME: home,
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
       CLAUDE_CODE_OAUTH_TOKEN: oauthToken,

@@ -28,7 +28,6 @@ export async function connect(t: TestContext, prefix = `test:${randomUUID()}:`):
 }
 
 export const config: Config = {
-  timeZone: "Asia/Tokyo",
   models: { fake: { plugin: "claude-pro", model: "fake-model", maxRunsPerDay: 100 } },
   bots: [{ id: "bot", name: "Bot", llm: "fake", systemPrompt: "test" }],
   store: { plugin: "none", settings: {} },

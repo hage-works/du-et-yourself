@@ -11,6 +11,10 @@ resources:
   - orchestrator.yaml
   - network-policy.yaml
 configMapGenerator:
+  # 全コンテナのタイムゾーン。使う側は behavior: merge で上書きする（../example/kustomization.yaml）。
+  - name: time-zone
+    literals:
+      - TZ=UTC
   - name: redis-config
     files:
       - redis.conf

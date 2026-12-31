@@ -1,5 +1,4 @@
 # config.yaml の見本。どのプラグインを使うかは、このファイルだけで決まる。
-timeZone: Asia/Tokyo
 
 models:
   claude:

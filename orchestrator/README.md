@@ -39,6 +39,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | `PORT` | 初期値は `8080` |
 | `SITE_DIR` | 書き出した画面（`web/out`）の場所。なければ `/api` だけを出す |
 | `ALLOWED_HOSTS` | ブラウザで開くときのホスト名とポート。カンマ区切り。初期値は `localhost:<PORT>,127.0.0.1:<PORT>` |
+| `TZ` | タイムゾーン。例: `Asia/Tokyo`。1 日の区切り、記録の日時、ログ、Bot が答える今日の日付が、これで決まる。設定する場所はここだけ。なければ、動かしている OS の設定に従う |
 | `LOG_LEVEL` | `debug`、`info`、`warning`、`error` など。初期値は `info` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |
 | `GOOGLE_SERVICE_ACCOUNT_KEY` | 秘密。本体に `sheets` を選んだときだけ使う。Google のサービスアカウントの鍵（JSON の全体）。作り方は [`plugins/sheets/README.md`](../plugins/sheets/README.md) |

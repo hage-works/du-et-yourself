@@ -2,6 +2,7 @@ import { getLogger } from "@logtape/logtape";
 import type { Config } from "../config.ts";
 import { ID_PATTERN, newId } from "../id.ts";
 import type { Message, NewRecord, Thread } from "../records.ts";
+import { today } from "../time.ts";
 import type { BotView, Status, ThreadDetail, ThreadView } from "../views.ts";
 import { NotDurableError, type RedisStore } from "../redis/store.ts";
 import { changesResponse } from "./changes.ts";
@@ -99,7 +100,7 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9, sit
   }
 
   async function status(): Promise<Status> {
-    const day = new Intl.DateTimeFormat("en-CA", { timeZone: config.timeZone }).format(new Date());
+    const day = today();
     const [backlog, memoryUse, runs] = await Promise.all([
       store.backlog(),
       store.memoryUse(),

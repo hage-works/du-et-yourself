@@ -61,6 +61,13 @@ test("組み込みのツールと API キーを渡さない", async (t: TestCont
   assert.equal(options.env?.CLAUDE_CODE_OAUTH_TOKEN, "token");
 });
 
+test("コンテナのタイムゾーンを Claude Code に渡す", async (t: TestContext) => {
+  const before = process.env.TZ;
+  t.after(() => { if (before === undefined) delete process.env.TZ; else process.env.TZ = before; });
+  process.env.TZ = "Asia/Tokyo";
+  assert.equal((await run([success])).options.env?.TZ, "Asia/Tokyo");
+});
+
 test("続きから始めたときは、前回までの累計を金額から引く", async () => {
   const { result, options } = await run([success], { resume: { sessionId: "s1", costUsd: 0.3 } });
   assert.equal(options.resume, "s1");

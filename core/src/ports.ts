@@ -53,7 +53,6 @@ export type SessionLog = {
 export type PluginContext = {
   /** 環境変数を読む。なければ例外を投げる。 */
   env(name: string): string;
-  timeZone: string;
   sessions: SessionLog;
 };
 

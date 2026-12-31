@@ -25,8 +25,6 @@ export type StoreConfig = {
 };
 
 export type Config = {
-  /** 1 日の区切りに使うタイムゾーン。 */
-  timeZone: string;
   bots: BotConfig[];
   models: Record<string, ModelConfig>;
   store: StoreConfig;
@@ -34,14 +32,7 @@ export type Config = {
 
 export function parseConfig(source: string): Config {
   const root = dict(parse(source), "config");
-  known(root, ["timeZone", "bots", "models", "store"], "config");
-
-  const timeZone = text(root.timeZone, "timeZone");
-  try {
-    new Intl.DateTimeFormat("en", { timeZone });
-  } catch {
-    throw new ConfigError(`timeZone の ${timeZone} は使えません。例: Asia/Tokyo`);
-  }
+  known(root, ["bots", "models", "store"], "config");
 
   const models: Record<string, ModelConfig> = {};
   for (const [name, raw] of Object.entries(dict(root.models, "models"))) {
@@ -78,7 +69,7 @@ export function parseConfig(source: string): Config {
     throw new ConfigError("bots の id が重複しています");
   }
 
-  return { timeZone, bots, models, store: parseStore(root.store) };
+  return { bots, models, store: parseStore(root.store) };
 }
 
 function parseStore(raw: unknown): StoreConfig {
