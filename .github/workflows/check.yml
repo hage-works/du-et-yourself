@@ -61,3 +61,14 @@ jobs:
         run: |
           kubectl kustomize deploy/example > /tmp/manifests.yaml
           docker run --rm --volume /tmp:/work:ro ghcr.io/yannh/kubeconform:v0.8.0 -strict -summary -kubernetes-version 1.37.0 /work/manifests.yaml
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag du-et-yourself .
+      - name: イメージの中で起動を確かめる
+        run: deploy/test-image.sh du-et-yourself

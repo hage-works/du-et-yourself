@@ -2,7 +2,7 @@
 
 自宅の Kubernetes の Pod で常時動き、Bot（会話の司令役）としてモデルを呼ぶプログラムです。
 
-中心（[`core/`](../core/)）とプラグイン（[`plugins/`](../plugins/)）を組み合わせて動かします。コンテナイメージはまだありません。Kubernetes の配置定義は [`deploy/`](../deploy/README.md) にあります。
+中心（[`core/`](../core/)）とプラグイン（[`plugins/`](../plugins/)）を組み合わせて動かします。コンテナイメージと Kubernetes の配置定義は [`deploy/`](../deploy/README.md) にあります。
 
 ## 動かす
 
