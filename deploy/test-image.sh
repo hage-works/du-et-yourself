@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# コンテナイメージを、deploy/base と同じ制限（書き込めないルート、権限なし、UID 1000）で動かして確かめる。
+# 使い方: deploy/test-image.sh イメージ名
+set -euo pipefail
+
+image="$1"
+name="du-et-yourself-test-$$"
+redis_image="${REDIS_IMAGE:-redis:8.2.13}"
+limits=(--read-only --tmpfs /tmp:mode=1777 --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges)
+
+config="$(mktemp -d)"
+cleanup() {
+  docker rm --force "${name}" "${name}-redis" >/dev/null 2>&1 || true
+  docker network rm "${name}" >/dev/null 2>&1 || true
+  rm -rf "${config}"
+}
+trap cleanup EXIT
+
+cat > "${config}/config.yaml" <<'YAML'
+timeZone: Asia/Tokyo
+models:
+  claude: { plugin: claude-pro, model: claude-opus-5-6, maxRunsPerDay: 1 }
+bots:
+  - { id: secretary, name: 秘書, llm: claude, systemPrompt: 確認用 }
+store: { plugin: none }
+YAML
+chmod -R a+rX "${config}"
+
+docker network create "${name}" >/dev/null
+docker run --detach --name "${name}-redis" --network "${name}" "${redis_image}" \
+  redis-server --appendonly yes --maxmemory-policy noeviction >/dev/null
+docker run --detach --name "${name}" --network "${name}" "${limits[@]}" \
+  --volume "${config}:/etc/du-et-yourself:ro" \
+  --env CONFIG_PATH=/etc/du-et-yourself/config.yaml \
+  --env REDIS_URL="redis://${name}-redis:6379" \
+  --env CLAUDE_CODE_OAUTH_TOKEN=dummy \
+  --publish 127.0.0.1::8080 "${image}" >/dev/null
+
+address="$(docker port "${name}" 8080/tcp)"
+get() { curl --silent --show-error --fail --noproxy 127.0.0.1 --header 'Host: localhost:8080' "http://${address}$1"; }
+
+for _ in $(seq 30); do
+  if get /healthz >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+if ! get /healthz >/dev/null; then
+  docker logs "${name}"
+  exit 1
+fi
+echo "起動した"
+
+for path in / /chat/01234567-89ab-7def-8123-456789abcdef; do
+  page="$(get "${path}")"
+  [[ "${page}" == *"<html"* ]]
+done
+echo "画面を配信した"
+
+# Claude Agent SDK が起動する Claude Code が、このイメージの OS で動くか。
+docker exec --env HOME=/tmp "${name}" sh -c \
+  '"$(find /app/node_modules/.pnpm -path "*claude-agent-sdk-linux*" -name claude -type f | head -n 1)" --version'
+
+docker stop --time 30 "${name}" >/dev/null
+test "$(docker inspect --format '{{.State.ExitCode}}' "${name}")" = 0
+echo "止める合図で正常に終わった"
+
+docker logs "${name}" 2>&1 | docker run --rm --interactive --entrypoint node "${image}" --eval '
+  const lines = require("node:fs").readFileSync(0, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  if (lines.length < 2) process.exit(1);
+'
+echo "ログはどの行も JSON"

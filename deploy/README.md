@@ -7,11 +7,11 @@ Orchestrator の Pod 2 つと Redis 1 つを、名前空間 `du-et-yourself` に
 | [`base/`](base/) | どのクラスタでも同じ部分。自分のリポジトリから、コミットを固定して参照する |
 | [`example/`](example/) | 使う側の見本。`config.yaml`、イメージの版、StorageClass を決める |
 
-コンテナイメージはまだ公開していないので、今は Orchestrator の Pod は起動しません。
+イメージは [`Dockerfile`](../Dockerfile) から作ります。main に入るたびに、GitHub Actions が `ghcr.io/hage-works/du-et-yourself:<コミットの SHA>` として公開します（amd64 だけ）。[`test-image.sh`](test-image.sh) は、`base/` と同じ制限でイメージを動かし、起動、画面の配信、Claude Code の実行、停止を確かめます。
 
 ## 置き方
 
-1. `example/` を自分のリポジトリに写し、`REPLACE` と書いた所を直す。`config.yaml` で Bot、モデル、本体を選ぶ。
+1. `example/` を自分のリポジトリに写し、`REPLACE` と書いた所を直す。イメージの版と `base/` の版は、同じコミットの SHA にする。`config.yaml` で Bot、モデル、本体を選ぶ。
 2. 秘密の値を Secret `orchestrator` にする。中身は [`orchestrator/README.md`](../orchestrator/README.md) の「環境変数」で「秘密」と書いたもの。Sealed Secrets を使うなら、次のように暗号化したファイルだけを Git に置く。
 
    ```sh
