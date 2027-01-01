@@ -19,9 +19,15 @@ function find<T extends { name: string }>(factories: T[], name: string, path: st
 
 /** 設定の models の名前から、モデルのプラグインを引けるようにする。 */
 export function createModels(config: Config, context: PluginContext): Map<string, ModelPlugin> {
-  return new Map(
+  const models = new Map(
     Object.entries(config.models).map(([name, { plugin }]) => [name, find(MODELS, plugin, `models.${name}.plugin`).create(context)]),
   );
+  for (const bot of config.bots) {
+    const plugin = models.get(bot.llm);
+    const missing = bot.tools.find((tool) => !plugin?.tools.includes(tool));
+    if (missing) throw new ConfigError(`Bot「${bot.id}」の道具 ${missing} は、モデルのプラグイン ${plugin?.name ?? bot.llm} では使えません`);
+  }
+  return models;
 }
 
 export function createBackingStore({ store }: Config, context: PluginContext): BackingStore | null {

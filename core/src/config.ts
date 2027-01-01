@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { TOOLS, type Tool } from "./ports.ts";
 import { ConfigError, dict, known, text, type Dict } from "./settings.ts";
 
 export type BotConfig = {
@@ -7,6 +8,8 @@ export type BotConfig = {
   /** 使うモデルのプラグイン。models の名前で指す。 */
   llm: string;
   systemPrompt: string;
+  /** 持たせる道具。書かなければ会話だけをする。 */
+  tools: Tool[];
 };
 
 export type ModelConfig = {
@@ -55,7 +58,7 @@ export function parseConfig(source: string): Config {
   const bots = root.bots.map((raw, index): BotConfig => {
     const path = `bots[${index}]`;
     const bot = dict(raw, path);
-    known(bot, ["id", "name", "llm", "systemPrompt"], path);
+    known(bot, ["id", "name", "llm", "systemPrompt", "tools"], path);
     const llm = text(bot.llm, `${path}.llm`);
     if (!Object.hasOwn(models, llm)) throw new ConfigError(`${path}.llm の ${llm} が models にありません`);
     return {
@@ -63,6 +66,7 @@ export function parseConfig(source: string): Config {
       name: text(bot.name, `${path}.name`),
       llm,
       systemPrompt: text(bot.systemPrompt, `${path}.systemPrompt`),
+      tools: parseTools(bot.tools, `${path}.tools`),
     };
   });
   if (new Set(bots.map((bot) => bot.id)).size !== bots.length) {
@@ -70,6 +74,16 @@ export function parseConfig(source: string): Config {
   }
 
   return { bots, models, store: parseStore(root.store) };
+}
+
+function parseTools(raw: unknown, path: string): Tool[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new ConfigError(`${path} は [${TOOLS.join(", ")}] の形で書いてください`);
+  return raw.map((name) => {
+    const tool = TOOLS.find((candidate) => candidate === name);
+    if (!tool) throw new ConfigError(`${path} の ${String(name)} は使えません。使えるのは ${TOOLS.join("、")} です`);
+    return tool;
+  });
 }
 
 function parseStore(raw: unknown): StoreConfig {

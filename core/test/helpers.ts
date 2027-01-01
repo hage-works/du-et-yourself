@@ -29,12 +29,12 @@ export async function connect(t: TestContext, prefix = `test:${randomUUID()}:`):
 
 export const config: Config = {
   models: { fake: { plugin: "claude-pro", model: "fake-model", maxRunsPerDay: 100 } },
-  bots: [{ id: "bot", name: "Bot", llm: "fake", systemPrompt: "test" }],
+  bots: [{ id: "bot", name: "Bot", llm: "fake", systemPrompt: "test", tools: ["web"] }],
   store: { plugin: "none", settings: {} },
 };
 
 export function model(run: (request: ModelRequest) => Promise<ModelResult>): Map<string, ModelPlugin> {
-  return new Map([["fake", { name: "fake", run }]]);
+  return new Map([["fake", { name: "fake", tools: ["web"], run }]]);
 }
 
 export function answer(text: string, sessionId = "s"): ModelResult {

@@ -9,12 +9,15 @@ const example = await readFile(new URL("../../deploy/example/config.yaml", impor
 test("見本の config.yaml を読める", () => {
   const config = parseConfig(example);
   assert.deepEqual(config.bots.map((bot) => bot.id), ["secretary", "engineer"]);
+  assert.deepEqual(config.bots.map((bot) => bot.tools), [["web"], []]);
   assert.equal(config.store.plugin, "sheets");
 });
 
 for (const [name, from, to] of [
   ["書き間違えた設定", "maxRunsPerDay", "maxRunPerDay"],
   ["ないモデルを指す Bot", "llm: claude", "llm: gemini"],
+  ["知らない道具", "tools: [web]", "tools: [shell]"],
+  ["一覧になっていない道具", "tools: [web]", "tools: web"],
 ] as const) {
   test(`${name}は、始める前に断る`, () => {
     assert.throws(() => parseConfig(example.replace(from, to)), ConfigError);

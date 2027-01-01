@@ -32,3 +32,10 @@ test("知らないプラグインと、プラグインの知らない設定は�
   assert.throws(() => createBackingStore(config("claude-pro", { plugin: "mysql", settings: {} }), context), ConfigError);
   assert.throws(() => createBackingStore(config("claude-pro", { plugin: "sheets", settings: { title: "x" } }), context), ConfigError);
 });
+
+test("モデルのプラグインが対応していない道具を Bot に持たせたら、始める前に断る", () => {
+  const base = config("claude-pro", { plugin: "none", settings: {} });
+  const bot = { id: "b", name: "B", llm: "main", systemPrompt: "s" };
+  createModels({ ...base, bots: [{ ...bot, tools: ["web"] }] }, context);
+  assert.throws(() => createModels({ ...base, bots: [{ ...bot, tools: ["shell" as "web"] }] }, context), ConfigError);
+});

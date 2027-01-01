@@ -53,7 +53,7 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
-    # モデルと Google の API。家の中やクラスタの中の機器には届かせない。
+    # モデルと Google の API と、Bot が読む Web のページ。家の中やクラスタの中の機器には届かせない。
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
