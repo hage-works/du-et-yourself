@@ -4,14 +4,21 @@ import { safeRandomUUID } from "@tanstack/react-db";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useBots } from "../lib/bots.ts";
+import { useModels } from "../lib/models.ts";
 import { send } from "../lib/replica.ts";
 import { Composer } from "./composer.tsx";
+import { ModelPicker } from "./model-picker.tsx";
+import type { ModelChoice } from "@du-et-yourself/core/records";
 
 export function NewThread() {
   const router = useRouter();
   const { bots } = useBots();
   const [chosen, setChosen] = useState<string | null>(null);
+  const models = useModels();
+  const [picked, setPicked] = useState<ModelChoice | null>(null);
   const botId = chosen ?? bots[0]?.id;
+  const llm = bots.find((bot) => bot.id === botId)?.llm;
+  const choice = picked ?? (llm === undefined ? null : { by: "person" as const, llm });
   return (
     <section className="new-thread">
       <h1>新しい会話</h1>
@@ -26,13 +33,15 @@ export function NewThread() {
       </fieldset>
       <Composer
         label="最初の指示"
-        disabled={botId === undefined}
+        disabled={botId === undefined || choice === null}
         onSend={(text) => {
           const threadId = safeRandomUUID();
-          send({ id: safeRandomUUID(), threadId, botId: botId!, text });
+          send({ id: safeRandomUUID(), threadId, botId: botId!, text, choice: choice! });
           router.push(`/chat/${threadId}`);
         }}
-      />
+      >
+        {choice && <ModelPicker models={models} choice={choice} onChange={setPicked} />}
+      </Composer>
     </section>
   );
 }

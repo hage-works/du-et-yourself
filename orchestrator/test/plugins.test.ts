@@ -18,7 +18,7 @@ const context: PluginContext = {
 };
 
 function config(model: string, store: Config["store"]): Config {
-  return { bots: [], models: { main: { plugin: model, model: "m", maxRunsPerDay: 1 } }, store, auth: { plugin: "none", settings: {} } };
+  return { bots: [], models: { main: { plugin: model, model: "m", maxRunsPerDay: 1, settings: {} } }, store, auth: { plugin: "none", settings: {} } };
 }
 
 test("config.yaml に書いた名前でプラグインを選ぶ", () => {

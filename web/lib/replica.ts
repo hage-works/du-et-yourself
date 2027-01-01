@@ -1,6 +1,7 @@
 import {
   createCollection, localOnlyCollectionOptions, type Collection, type CollectionConfig, type SyncConfig,
 } from "@tanstack/react-db";
+import type { ModelChoice } from "@du-et-yourself/core/records";
 import type { Changes, Draft, MessageView, Snapshot, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
 import { api, ApiError, reasonOf } from "./api.ts";
 import { applyDelta } from "./draft.ts";
@@ -87,6 +88,7 @@ export type Outgoing = {
   /** 新しい会話の最初の指示なら、話す相手の Bot。 */
   botId: string | null;
   text: string;
+  choice: ModelChoice;
   createdAt: number;
   error: string | null;
   /** 返事を受け取れなかった。Redis には届いているかもしれない。 */
@@ -169,7 +171,7 @@ export async function openThread(threadId: string, retry = false): Promise<void>
 
 // 画面からの操作
 
-export function send(row: Pick<Outgoing, "id" | "threadId" | "botId" | "text">): void {
+export function send(row: Pick<Outgoing, "id" | "threadId" | "botId" | "text" | "choice">): void {
   outgoing.insert({ ...row, createdAt: Date.now(), error: null, unanswered: false });
   // 新しい会話には、ほかに取るべきメッセージがない。
   if (row.botId !== null) setLoaded({ threadId: row.threadId, state: "ready", error: null });
@@ -183,9 +185,9 @@ export function resend(id: string): void {
 }
 
 async function deliver(id: string): Promise<void> {
-  const { threadId, botId, text } = outgoing.get(id)!;
+  const { threadId, botId, text, choice } = outgoing.get(id)!;
   try {
-    applyDetail(botId === null ? await api.addMessage(threadId, { id, text }) : await api.createThread({ threadId, botId, id, text }));
+    applyDetail(botId === null ? await api.addMessage(threadId, { id, text, choice }) : await api.createThread({ threadId, botId, id, text, choice }));
     outgoing.delete(id);
   } catch (error) {
     outgoing.update(id, (draft) => {

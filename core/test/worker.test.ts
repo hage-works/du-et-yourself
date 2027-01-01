@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { newId } from "../src/id.ts";
-import type { ModelRequest } from "../src/ports.ts";
+import { chooserPrompt, parseDecision } from "../src/choice.ts";
+import type { ModelPlugin, ModelRequest } from "../src/ports.ts";
 import { buildPrompt, Worker, type WorkerOptions } from "../src/worker.ts";
 import { LostLeaseError, type RedisStore } from "../src/redis/store.ts";
 import { answer, cleanup, config, connect, model, say, stateOf, texts, until } from "./helpers.ts";
@@ -220,4 +221,108 @@ test("2 人以上が書いた会話では、だれの指示かをモデルに伝
   const both = [from("1", "A", "alice"), from("2", "B", "bob")];
   assert.equal(buildPrompt(both, ["2"], false), "bob からの指示:\nB");
   assert.match(buildPrompt(both, ["2"], true), /"name":"alice","text":"A"/);
+});
+
+const two = {
+  ...config,
+  models: {
+    fake: { ...config.models.fake!, description: "賢い" },
+    home: { plugin: "llama-server", model: "home-model", maxRunsPerDay: 100, settings: {} },
+  },
+};
+const messageOf = async (store: RedisStore, thread: string, role: string) =>
+  (await store.listMessages(thread)).findLast((m) => m.data.role === role)?.data;
+
+/** 2 つのモデルを持つ Worker。呼ばれたモデルの名前を、順に残す。 */
+async function startTwo(t: TestContext, store: RedisStore, fake: ModelPlugin["run"], home: ModelPlugin["run"], check?: ModelPlugin["check"]) {
+  const called: string[] = [];
+  const worker = new Worker(store, two, new Map<string, ModelPlugin>([
+    ["fake", { name: "fake", tools: ["web"], run: (request) => { called.push("fake"); return fake(request); } }],
+    ["home", { name: "home", tools: [], run: (request) => { called.push("home"); return home(request); }, ...(check && { check }) }],
+  ]), { pollMs: 20 });
+  await worker.start();
+  cleanup(t, () => worker.drain());
+  return called;
+}
+
+test("人が選んだモデルが答え、次の指示で別のモデルに変えても、会話の記録が伝わる", async (t) => {
+  const store = await connect(t);
+  const requests: ModelRequest[] = [];
+  const run = async (request: ModelRequest) => { requests.push(request); return answer(`${request.model}の答え`); };
+  await startTwo(t, store, run, async (request) => { requests.push(request); return { kind: "answer", text: "家の答え", usage: null, costUsd: null }; });
+  const thread = await say(store, "A");
+  await until("1 回目", idle(store, thread));
+  await say(store, "B", thread, newId(), { by: "person", llm: "home" });
+  await until("2 回目", async () => (await texts(store, thread, "bot")).length === 2);
+  assert.deepEqual((await messageOf(store, thread, "bot"))?.answeredBy, { llm: "home", model: "home-model", chosenBy: "person" });
+  assert.match(requests[1]!.prompt, /fake-modelの答え/);
+  assert.deepEqual(requests[1]!.tools, []);
+  assert.match(requests[1]!.systemPrompt, /使えません: web/);
+  await until("2 回目の終わり", idle(store, thread));
+  await say(store, "C", thread, newId(), { by: "person", llm: "fake" });
+  await until("3 回目", async () => (await texts(store, thread, "bot")).length === 3);
+  // 家のモデルが答えた分を知らない前のセッションは、続きに使わない。
+  assert.equal(requests[2]!.resume, undefined);
+  assert.match(requests[2]!.prompt, /家の答え/);
+});
+
+test("利用枠が切れても、別のモデルに勝手に切り替えない", async (t) => {
+  const store = await connect(t);
+  const called = await startTwo(t, store, async () => ({ kind: "limited", resetsAt: Date.now() }), async () => answer("家"));
+  const thread = await say(store, "A", newId(), newId(), { by: "person", llm: "fake" });
+  await until("終了", idle(store, thread));
+  assert.deepEqual(called, ["fake"]);
+  assert.match((await texts(store, thread, "notice"))[0] ?? "", /fake の利用枠を使い切りました.*に戻ります/);
+});
+
+test("眠っている相手を選んだら、起こし方を知らせて終える", async (t) => {
+  const store = await connect(t);
+  await startTwo(t, store, async () => answer("x"), async () => ({ kind: "unavailable", reason: "眠っています。起こしてください。" }));
+  const thread = await say(store, "A", newId(), newId(), { by: "person", llm: "home" });
+  await until("終了", idle(store, thread));
+  assert.deepEqual(await texts(store, thread, "notice"), ["眠っています。起こしてください。"]);
+});
+
+test("任されたら AI がモデルを選び、理由を残す。枠が切れた相手には頼めないことも材料になる", async (t) => {
+  const store = await connect(t);
+  const prompts: string[] = [];
+  const called = await startTwo(t, store, async () => ({ kind: "limited" }), async ({ prompt }) => {
+    prompts.push(prompt);
+    return answer(prompts.length === 1 ? '```json\n{"llm":"home","reason":"軽い相談だから"}\n```' : "家の答え");
+  });
+  const thread = await say(store, "A", newId(), newId(), { by: "ai" });
+  await until("終了", idle(store, thread));
+  assert.deepEqual(called, ["fake", "home", "home"]);
+  assert.match(prompts[0]!, /賢い/);
+  assert.match(prompts[0]!, /利用枠を使い切りました/);
+  assert.deepEqual((await messageOf(store, thread, "bot"))?.answeredBy, { llm: "home", model: "home-model", chosenBy: "ai", reason: "軽い相談だから" });
+});
+
+test("AI は決めずに人に聞ける。眠っているモデルには判断を頼まず、材料として伝える", async (t) => {
+  const store = await connect(t);
+  let prompt = "";
+  const called = await startTwo(t, store, async (request) => {
+    prompt = request.prompt;
+    return answer('{"llm":null,"reason":"枠が戻るまで待てますか"}');
+  }, async () => answer("x"), async () => ({ ready: false, reason: "眠っています" }));
+  const thread = await say(store, "A", newId(), newId(), { by: "ai" });
+  await until("終了", idle(store, thread));
+  assert.deepEqual(called, ["fake"]);
+  assert.match(prompt, /眠っています/);
+  assert.match((await texts(store, thread, "notice"))[0] ?? "", /枠が戻るまで待てますか/);
+});
+
+test("枠の残りを、AI が読める形で材料に入れる", () => {
+  const view = { name: "a", model: "m", description: null, tools: [], used: 0, limit: 1, availability: { ready: true as const } };
+  const prompt = chooserPrompt("A", [], [{
+    ...view, quota: { windows: [{ label: "週", usedPercent: 62, resetsAt: Date.now() + 1e6 }, { label: "5 時間", usedPercent: 90, resetsAt: 1 }], credits: null, asOf: 1 },
+  }], new Map());
+  assert.match(prompt, /"残り": "38%"/);
+  assert.match(prompt, /戻ったはず/);
+});
+
+test("読めない返事と、知らないモデルの名前は、AI の判断として扱わない", () => {
+  assert.equal(parseDecision("home がよい", ["home"]), null);
+  assert.equal(parseDecision('{"llm":"gpt","reason":"x"}', ["home"]), null);
+  assert.equal(parseDecision('{"llm":"home"}', ["home"]), null);
 });

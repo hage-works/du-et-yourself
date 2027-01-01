@@ -224,6 +224,9 @@ importers:
       '@du-et-yourself/plugin-claude-pro':
         specifier: workspace:*
         version: link:../plugins/claude-pro
+      '@du-et-yourself/plugin-llama-server':
+        specifier: workspace:*
+        version: link:../plugins/llama-server
       '@du-et-yourself/plugin-password':
         specifier: workspace:*
         version: link:../plugins/password
@@ -246,6 +249,22 @@ importers:
       '@anthropic-ai/claude-agent-sdk':
         specifier: 0.3.358
         version: 0.3.358(@anthropic-ai/sdk@1.25.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(zod@4.6.7)
+      '@du-et-yourself/core':
+        specifier: workspace:*
+        version: link:../../core
+      '@logtape/logtape':
+        specifier: 'catalog:'
+        version: 2.4.3
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  plugins/llama-server:
+    dependencies:
       '@du-et-yourself/core':
         specifier: workspace:*
         version: link:../../core

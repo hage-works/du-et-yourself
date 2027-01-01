@@ -116,6 +116,12 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .markdown table { border-collapse: collapse; }
 .markdown th, .markdown td { padding: 4px 10px; border: 1px solid var(--line); text-align: left; }
 
+.message .reason { display: block; }
+
+.models { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 6px; font-size: 13px; }
+.models select { font: inherit; max-width: 100%; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); }
+.models .unavailable { flex-basis: 100%; color: var(--alert); }
+
 .hint { margin-top: 4px; }
 
 @media (max-width: 720px) {
