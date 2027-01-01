@@ -20,8 +20,8 @@ export type ModelConfig = {
   maxRunsPerDay: number;
 };
 
-export type StoreConfig = {
-  /** プラグインの名前。本体に書き出さないなら none。 */
+export type PluginChoice = {
+  /** プラグインの名前。使わないなら none。 */
   plugin: string;
   /** プラグインに渡す設定。中身はプラグインが確かめる。 */
   settings: Dict;
@@ -30,12 +30,15 @@ export type StoreConfig = {
 export type Config = {
   bots: BotConfig[];
   models: Record<string, ModelConfig>;
-  store: StoreConfig;
+  /** 本体。 */
+  store: PluginChoice;
+  /** 画面と /api を開く人の確かめ方。書き忘れて開けたままにしないよう、none も明示して書かせる。 */
+  auth: PluginChoice;
 };
 
 export function parseConfig(source: string): Config {
   const root = dict(parse(source), "config");
-  known(root, ["bots", "models", "store"], "config");
+  known(root, ["bots", "models", "store", "auth"], "config");
 
   const models: Record<string, ModelConfig> = {};
   for (const [name, raw] of Object.entries(dict(root.models, "models"))) {
@@ -73,7 +76,7 @@ export function parseConfig(source: string): Config {
     throw new ConfigError("bots の id が重複しています");
   }
 
-  return { bots, models, store: parseStore(root.store) };
+  return { bots, models, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth") };
 }
 
 function parseTools(raw: unknown, path: string): Tool[] {
@@ -86,7 +89,7 @@ function parseTools(raw: unknown, path: string): Tool[] {
   });
 }
 
-function parseStore(raw: unknown): StoreConfig {
-  const { plugin, ...settings } = dict(raw, "store");
-  return { plugin: text(plugin, "store.plugin"), settings };
+function parseChoice(raw: unknown, path: string): PluginChoice {
+  const { plugin, ...settings } = dict(raw, path);
+  return { plugin: text(plugin, `${path}.plugin`), settings };
 }

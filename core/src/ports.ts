@@ -57,11 +57,35 @@ export type SessionLog = {
   loadSession(key: string): Promise<string[]>;
 };
 
+/** 差し込み口: 認証。画面と /api を開いてよい人かを確かめる。 */
+export type AuthPlugin = {
+  name: string;
+  /** /api と画面のファイルは、これが真のときだけ返す。 */
+  isAuthenticated(request: Request): Promise<boolean>;
+  /** ログインしていない人が画面を開いたときの返事。ログインの場所へ移すなど。 */
+  challenge(request: Request): Response;
+  /**
+   * /auth/ で始まるパスへの要求に答える。なければ null。ログインしていない人からも届く。
+   * POST /auth/logout には必ず答える（画面のログアウトが呼ぶ）。
+   */
+  handle(request: Request): Promise<Response | null>;
+};
+
+/** すべての Pod で共有する、期限付きの小さな値。Redis だけに置き、本体には書き出さない。 */
+export type SharedState = {
+  set(key: string, value: string, ttlSeconds: number): Promise<void>;
+  get(key: string): Promise<string | null>;
+  delete(key: string): Promise<void>;
+  /** 1 増やした後の数を返す。期限は、最初に増やしたときから数える。 */
+  increment(key: string, ttlSeconds: number): Promise<number>;
+};
+
 /** プラグインを作るときに渡すもの。 */
 export type PluginContext = {
   /** 環境変数を読む。なければ例外を投げる。 */
   env(name: string): string;
   sessions: SessionLog;
+  shared: SharedState;
 };
 
 /**
@@ -71,3 +95,5 @@ export type PluginContext = {
 export type ModelPluginFactory = { name: string; create(context: PluginContext): ModelPlugin };
 
 export type BackingStoreFactory = { name: string; create(settings: Dict, context: PluginContext): BackingStore };
+
+export type AuthPluginFactory = { name: string; create(settings: Dict, context: PluginContext): AuthPlugin };

@@ -17,7 +17,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 ## プラグインを足す
 
-1. `plugins/` にパッケージを作り、[`core/src/ports.ts`](../core/src/ports.ts) の `ModelPluginFactory` か `BackingStoreFactory` を公開する。
+1. `plugins/` にパッケージを作り、[`core/src/ports.ts`](../core/src/ports.ts) の `ModelPluginFactory`、`BackingStoreFactory`、`AuthPluginFactory` のどれかを公開する。
 2. [`src/plugins.ts`](src/plugins.ts) に並べ、`orchestrator/package.json` の依存に足す。
 
 中心には手を入れません。中心からプラグインを読み込むと、型検査でも実行時でもエラーになります。
@@ -28,7 +28,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - Pod を何個動かしても、同じ会話は 1 つずつ、別の会話は並行して進みます。Pod が落ちると、60 秒後に別の Pod が引き取ります。
 - 画面は Redis の写しを持ちます。`GET /api/changes` が、変化を起きた順に通し番号を付けて流します。通し番号は Redis の列の ID なので、接続が切れても、別の Pod につなぎ直しても、続きから受け取れます。
 - 画面のファイルも Orchestrator が配信します。`/chat/会話ID` は、どの会話でも同じ `chat.html` を返し、ID はブラウザが URL から読みます。
-- モデルと本体は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
+- モデル、本体、認証は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
 
 ## Bot に持たせる道具
 
@@ -45,6 +45,22 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - 読めるのは、利用者の指示、検索結果、読んだページにそのまま出てきた URL だけ。会話の内容を付けて組み立てた URL は断る。
 - IP アドレスやポート番号を書いた URL は断る。名前が家の中を指していても、NetworkPolicy が止める。
 
+## 認証
+
+画面と `/api` を開く人の確かめ方を、`config.yaml` の `auth.plugin` で選びます。書かなければ始まりません。
+
+| 名前 | 中身 |
+| --- | --- |
+| `password` | 1 つのパスワードを知っている人だけに開く。`sessionDays`（初期値 30）の間は聞き直さない |
+| `none` | 確かめない。つながる人はだれでも会話を読み、Bot に指示できる |
+
+`password` は、次のように動きます。
+
+- ログインすると、乱数を Cookie で渡す。ログインの記録は Redis に期限付きで置くので、どの Pod でも同じように確かめられる。
+- 10 分の間にパスワードを 10 回間違えると、正しいパスワードも受け付けない。回数は全端末の合計。ログイン済みの端末はそのまま使える。
+- パスワードを変えて Pod を入れ替えると、それまでのログインはすべて無効になる。
+- 暗号化はしない。HTTP で開くと、通信を盗み見た人にパスワードと会話が読める。
+
 ## 環境変数
 
 | 名前 | 中身 |
@@ -56,6 +72,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | `ALLOWED_HOSTS` | ブラウザで開くときのホスト名とポート。カンマ区切り。初期値は `localhost:<PORT>,127.0.0.1:<PORT>` |
 | `TZ` | タイムゾーン。例: `Asia/Tokyo`。1 日の区切り、記録の日時、ログ、Bot が答える今日の日付が、これで決まる。設定する場所はここだけ。なければ、動かしている OS の設定に従う |
 | `LOG_LEVEL` | `debug`、`info`、`warning`、`error` など。初期値は `info` |
+| `LOGIN_PASSWORD` | 秘密。認証に `password` を選んだときだけ使う。12 文字以上。ほかで使っていないものにする |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |
 | `GOOGLE_SERVICE_ACCOUNT_KEY` | 秘密。本体に `sheets` を選んだときだけ使う。Google のサービスアカウントの鍵（JSON の全体）。作り方は [`plugins/sheets/README.md`](../plugins/sheets/README.md) |
 | `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |

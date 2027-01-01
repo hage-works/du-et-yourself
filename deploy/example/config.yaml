@@ -28,3 +28,10 @@ bots:
 store:
   plugin: sheets
   spreadsheetId: REPLACE
+
+# 画面を開く人の確かめ方。password は、環境変数 LOGIN_PASSWORD のパスワードを知っている人だけに開く。
+# none にすると、つながる人はだれでも会話を読み、Bot に指示できる。
+auth:
+  plugin: password
+  # ログインしてから、次にパスワードを聞くまでの日数
+  sessionDays: 30

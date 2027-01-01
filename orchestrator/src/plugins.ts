@@ -1,14 +1,16 @@
 import type { Config } from "@du-et-yourself/core/config";
 import type {
-  BackingStore, BackingStoreFactory, ModelPlugin, ModelPluginFactory, PluginContext,
+  AuthPlugin, AuthPluginFactory, BackingStore, BackingStoreFactory, ModelPlugin, ModelPluginFactory, PluginContext,
 } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import claudePro from "@du-et-yourself/plugin-claude-pro";
+import password from "@du-et-yourself/plugin-password";
 import sheets from "@du-et-yourself/plugin-sheets";
 
 /** 使えるプラグイン。足すときは、パッケージを作ってここに並べる。どれを使うかは config.yaml で選ぶ。 */
 const MODELS: ModelPluginFactory[] = [claudePro];
 const STORES: BackingStoreFactory[] = [sheets];
+const AUTHS: AuthPluginFactory[] = [password];
 
 function find<T extends { name: string }>(factories: T[], name: string, path: string, others: string[] = []): T {
   const found = factories.find((factory) => factory.name === name);
@@ -33,4 +35,9 @@ export function createModels(config: Config, context: PluginContext): Map<string
 export function createBackingStore({ store }: Config, context: PluginContext): BackingStore | null {
   if (store.plugin === "none") return null;
   return find(STORES, store.plugin, "store.plugin", ["none"]).create(store.settings, context);
+}
+
+export function createAuth({ auth }: Config, context: PluginContext): AuthPlugin | null {
+  if (auth.plugin === "none") return null;
+  return find(AUTHS, auth.plugin, "auth.plugin", ["none"]).create(auth.settings, context);
 }

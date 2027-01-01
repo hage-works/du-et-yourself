@@ -1,5 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import type { Config } from "../config.ts";
+import type { AuthPlugin } from "../ports.ts";
 import { ID_PATTERN, newId } from "../id.ts";
 import type { Message, NewRecord, Thread } from "../records.ts";
 import { today } from "../time.ts";
@@ -15,6 +16,8 @@ export type AppOptions = {
   config: Config;
   /** 画面を開くときに使う名前。これ以外の Host と Origin は断る。 */
   allowedHosts: string[];
+  /** 開いてよい人かを確かめる。null なら、つながる人はだれでも開ける。 */
+  auth: AuthPlugin | null;
   /** Redis のメモリがこの割合を超えたら、新しい指示を断る。 */
   maxMemoryUse?: number;
   /** 書き出した画面。なければ /api だけを出す。 */
@@ -39,7 +42,7 @@ const SECURITY_HEADERS = {
 };
 
 /** 標準の Request を受けて Response を返す。実行環境の HTTP サーバーには依存しない。 */
-export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9, site }: AppOptions) {
+export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.9, site }: AppOptions) {
   return async function handle(request: Request): Promise<Response> {
     try {
       const response = await route(request);
@@ -61,8 +64,21 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9, sit
     // kubelet は Pod の IP で呼ぶので、Host を確かめる前に答える。
     if (url.pathname === "/healthz") return new Response("ok");
     checkOrigin(request, url);
+    if (url.pathname.startsWith("/auth/")) {
+      const answer = await auth?.handle(request);
+      if (answer) return answer;
+      throw new HttpError(404, "見つかりません");
+    }
 
     const [api, resource, id, action, ...rest] = url.pathname.split("/").slice(1);
+    // ここから下は、ログインした人にだけ返す。画面のファイルも例外にしない。
+    if (auth && !(await auth.isAuthenticated(request))) {
+      if (api !== "api" && (method === "GET" || method === "HEAD")) return auth.challenge(request);
+      throw new HttpError(401, "ログインしてください");
+    }
+    if (api === "api" && method === "POST" && !request.headers.get("content-type")?.startsWith("application/json")) {
+      throw new HttpError(415, "JSON で送ってください");
+    }
     if (api !== "api") {
       const file = method === "GET" || method === "HEAD" ? site?.(request, url.pathname) : null;
       if (file) return file;
@@ -73,7 +89,10 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9, sit
       if (resource === "bots" && method === "GET") return json(config.bots.map(({ id, name }): BotView => ({ id, name })));
       if (resource === "status" && method === "GET") return json(await status());
       if (resource === "changes" && method === "GET") {
-        return changesResponse(store, request.headers.get("last-event-id") ?? url.searchParams.get("after"), request.signal);
+        return changesResponse(
+          store, request.headers.get("last-event-id") ?? url.searchParams.get("after"), request.signal,
+          async () => !auth || auth.isAuthenticated(request),
+        );
       }
       if (resource === "threads" && method === "POST") return json(await createThread(await body(request)), 201);
     } else if (resource === "threads") {
@@ -94,9 +113,6 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9, sit
     if (origin !== null && (!URL.canParse(origin) || new URL(origin).host !== url.host)) {
       throw new HttpError(403, "ほかのサイトからは操作できません");
     }
-    if (request.method === "POST" && !request.headers.get("content-type")?.startsWith("application/json")) {
-      throw new HttpError(415, "JSON で送ってください");
-    }
   }
 
   async function status(): Promise<Status> {
@@ -110,7 +126,7 @@ export function createApp({ store, config, allowedHosts, maxMemoryUse = 0.9, sit
         })),
       ),
     ]);
-    return { store: config.store.plugin, backlog, memoryUse, runs };
+    return { canLogOut: auth !== null, store: config.store.plugin, backlog, memoryUse, runs };
   }
 
   async function showThread(thread: ThreadView): Promise<ThreadDetail> {

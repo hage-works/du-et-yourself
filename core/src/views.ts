@@ -36,6 +36,8 @@ export type ThreadDetail = { thread: ThreadView; messages: MessageView[] };
 export type BotView = { id: string; name: string };
 
 export type Status = {
+  /** ログアウトできるか。ログインなしで開く設定なら false。 */
+  canLogOut: boolean;
   store: string;
   /** 本体にまだ届いていない記録。 */
   backlog: { count: number; oldestAt: number | null };

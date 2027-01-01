@@ -15,6 +15,7 @@
   "dependencies": {
     "@du-et-yourself/core": "workspace:*",
     "@du-et-yourself/plugin-claude-pro": "workspace:*",
+    "@du-et-yourself/plugin-password": "workspace:*",
     "@du-et-yourself/plugin-sheets": "workspace:*",
     "@logtape/logtape": "catalog:"
   },

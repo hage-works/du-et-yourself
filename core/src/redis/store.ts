@@ -1,6 +1,7 @@
 import { getLogger } from "@logtape/logtape";
 import { createClient } from "redis";
 import type { Draft, MessageView, TextDelta, ThreadState, ThreadView } from "../views.ts";
+import type { SharedState } from "../ports.ts";
 import type { NewRecord, StoredRecord, TableName, Tables, Thread } from "../records.ts";
 import { keysFor, type Keys } from "./keys.ts";
 import * as scripts from "./scripts.ts";
@@ -322,4 +323,16 @@ export class RedisStore {
   async loadSession(key: string): Promise<string[]> {
     return this.client.lRange(this.keys.session(key), 0, -1);
   }
+
+  /** プラグインが Pod の間で共有する、期限付きの値。 */
+  readonly shared: SharedState = {
+    set: async (key, value, ttlSeconds) => void (await this.client.set(this.keys.shared(key), value, { EX: ttlSeconds })),
+    get: (key) => this.client.get(this.keys.shared(key)),
+    delete: async (key) => void (await this.client.del(this.keys.shared(key))),
+    increment: async (key, ttlSeconds) => {
+      const name = this.keys.shared(key);
+      const [count] = await this.client.multi().incr(name).expire(name, ttlSeconds, "NX").exec();
+      return Number(count);
+    },
+  };
 }

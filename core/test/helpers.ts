@@ -31,6 +31,7 @@ export const config: Config = {
   models: { fake: { plugin: "claude-pro", model: "fake-model", maxRunsPerDay: 100 } },
   bots: [{ id: "bot", name: "Bot", llm: "fake", systemPrompt: "test", tools: ["web"] }],
   store: { plugin: "none", settings: {} },
+  auth: { plugin: "none", settings: {} },
 };
 
 export function model(run: (request: ModelRequest) => Promise<ModelResult>): Map<string, ModelPlugin> {

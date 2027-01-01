@@ -10,7 +10,7 @@ import { createNodeServer } from "@du-et-yourself/core/http/node";
 import { loadSite } from "@du-et-yourself/core/http/site";
 import { RedisStore } from "@du-et-yourself/core/redis/store";
 import { configureLogging, hideInLogs } from "./logging.ts";
-import { createBackingStore, createModels } from "./plugins.ts";
+import { createAuth, createBackingStore, createModels } from "./plugins.ts";
 
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
@@ -39,7 +39,10 @@ const context: PluginContext = {
     return value;
   },
   sessions: store,
+  shared: store.shared,
 };
+const auth = createAuth(config, context);
+if (!auth) log.warning("ログインなしで開く設定です。つながる人はだれでも、会話を読み、Bot に指示できます");
 const backing = createBackingStore(config, context);
 if (backing) {
   const restored = await restoreIfEmpty(store, backing);
@@ -51,6 +54,7 @@ const siteDirectory = process.env.SITE_DIR;
 const handle = createApp({
   store,
   config,
+  auth,
   ...(siteDirectory && { site: await loadSite(siteDirectory) }),
   allowedHosts: env("ALLOWED_HOSTS", `localhost:${port},127.0.0.1:${port}`).split(","),
 });
