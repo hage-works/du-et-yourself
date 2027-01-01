@@ -129,12 +129,13 @@ function StopButton({ threadId, recorded }: { threadId: string; recorded: boolea
 }
 
 function Message({ message, botName }: { message: MessageView; botName: string }) {
-  const { role, text, createdAt } = message;
+  const { role, text, createdAt, author } = message;
   return (
     <li className={`message ${role}`}>
       {role === "bot" ? <Markdown text={text} /> : <p className="text">{text}</p>}
       <span className="meta">
         {role === "bot" && `${botName}・`}
+        {author && `${author.name}・`}
         {timeOf(createdAt)}
         {role === "user" && "・記録済み"}
       </span>

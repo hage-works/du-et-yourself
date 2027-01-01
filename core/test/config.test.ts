@@ -11,7 +11,7 @@ test("見本の config.yaml を読める", () => {
   assert.deepEqual(config.bots.map((bot) => bot.id), ["secretary", "engineer"]);
   assert.deepEqual(config.bots.map((bot) => bot.tools), [["web"], []]);
   assert.equal(config.store.plugin, "sheets");
-  assert.deepEqual(config.auth, { plugin: "password", settings: { sessionDays: 30 } });
+  assert.deepEqual(config.auth, { plugin: "password", settings: { sessionDays: 30, users: [{ id: "alice", name: "Alice" }] } });
 });
 
 for (const [name, from, to] of [

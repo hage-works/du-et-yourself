@@ -100,7 +100,7 @@ function StatusPanel() {
     };
   }, []);
   if (!status) return null;
-  const { runs, backlog, memoryUse, store, canLogOut } = status;
+  const { runs, backlog, memoryUse, store, user } = status;
   return (
     <>
       <dl className="status">
@@ -123,20 +123,21 @@ function StatusPanel() {
           </div>
         )}
       </dl>
-      {canLogOut && <LogOutButton />}
+      {user && <Account name={user.name} />}
     </>
   );
 }
 
-function LogOutButton() {
+function Account({ name }: { name: string }) {
   const [error, setError] = useState<string | null>(null);
   const onClick = () => {
     api.logOut().then(() => location.assign("/"), (reason) => setError(`ログアウトできませんでした。${reasonOf(reason)}`));
   };
   return (
-    <div className="log-out">
-      {error && <span className="error">{error}</span>}
+    <div className="account">
+      <span>{name}</span>
       <button type="button" onClick={onClick}>ログアウト</button>
+      {error && <span className="error">{error}</span>}
     </div>
   );
 }

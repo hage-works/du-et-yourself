@@ -212,3 +212,12 @@ test("会話の記録は、古いものから上限まで削って渡す", () =>
   assert.ok(prompt.includes("yyy"));
   assert.ok(prompt.endsWith("今"));
 });
+
+test("2 人以上が書いた会話では、だれの指示かをモデルに伝える", () => {
+  const from = (id: string, text: string, name: string) =>
+    ({ id, data: { threadId: "t", role: "user" as const, text, createdAt: 0, author: { id: name, name } } });
+  assert.equal(buildPrompt([from("1", "A", "alice"), from("2", "B", "alice")], ["2"], false), "B");
+  const both = [from("1", "A", "alice"), from("2", "B", "bob")];
+  assert.equal(buildPrompt(both, ["2"], false), "bob からの指示:\nB");
+  assert.match(buildPrompt(both, ["2"], true), /"name":"alice","text":"A"/);
+});

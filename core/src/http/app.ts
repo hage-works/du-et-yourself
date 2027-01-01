@@ -2,7 +2,7 @@ import { getLogger } from "@logtape/logtape";
 import type { Config } from "../config.ts";
 import type { AuthPlugin } from "../ports.ts";
 import { ID_PATTERN, newId } from "../id.ts";
-import type { Message, NewRecord, Thread } from "../records.ts";
+import type { Message, NewRecord, Thread, User } from "../records.ts";
 import { today } from "../time.ts";
 import type { BotView, Status, ThreadDetail, ThreadView } from "../views.ts";
 import { NotDurableError, type RedisStore } from "../redis/store.ts";
@@ -16,7 +16,7 @@ export type AppOptions = {
   config: Config;
   /** 画面を開くときに使う名前。これ以外の Host と Origin は断る。 */
   allowedHosts: string[];
-  /** 開いてよい人かを確かめる。null なら、つながる人はだれでも開ける。 */
+  /** 開いた人がだれかを確かめる。null なら、つながる人はだれでも開ける。 */
   auth: AuthPlugin | null;
   /** Redis のメモリがこの割合を超えたら、新しい指示を断る。 */
   maxMemoryUse?: number;
@@ -72,7 +72,8 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
 
     const [api, resource, id, action, ...rest] = url.pathname.split("/").slice(1);
     // ここから下は、ログインした人にだけ返す。画面のファイルも例外にしない。
-    if (auth && !(await auth.isAuthenticated(request))) {
+    const user = auth ? await auth.authenticate(request) : null;
+    if (auth && !user) {
       if (api !== "api" && (method === "GET" || method === "HEAD")) return auth.challenge(request);
       throw new HttpError(401, "ログインしてください");
     }
@@ -87,21 +88,21 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
     if (rest.length > 0) throw new HttpError(404, "見つかりません");
     if (id === undefined) {
       if (resource === "bots" && method === "GET") return json(config.bots.map(({ id, name }): BotView => ({ id, name })));
-      if (resource === "status" && method === "GET") return json(await status());
+      if (resource === "status" && method === "GET") return json(await status(user));
       if (resource === "changes" && method === "GET") {
         return changesResponse(
           store, request.headers.get("last-event-id") ?? url.searchParams.get("after"), request.signal,
-          async () => !auth || auth.isAuthenticated(request),
+          async () => !auth || (await auth.authenticate(request)) !== null,
         );
       }
-      if (resource === "threads" && method === "POST") return json(await createThread(await body(request)), 201);
+      if (resource === "threads" && method === "POST") return json(await createThread(await body(request), user), 201);
     } else if (resource === "threads") {
       if (!ID_PATTERN.test(id)) throw new HttpError(404, "見つかりません");
       const [thread] = await store.viewThreads([id]);
       if (!thread) throw new HttpError(404, "会話が見つかりません");
       if (action === undefined && method === "GET") return json(await showThread(thread));
-      if (action === "messages" && method === "POST") return json(await addMessage(id, await body(request)), 202);
-      if (action === "stop" && method === "POST") return json({ thread: await stop(id) });
+      if (action === "messages" && method === "POST") return json(await addMessage(id, await body(request), user), 202);
+      if (action === "stop" && method === "POST") return json({ thread: await stop(id, user) });
     }
     throw new HttpError(404, "見つかりません");
   }
@@ -115,7 +116,7 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
     }
   }
 
-  async function status(): Promise<Status> {
+  async function status(user: User | null): Promise<Status> {
     const day = today();
     const [backlog, memoryUse, runs] = await Promise.all([
       store.backlog(),
@@ -126,7 +127,7 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
         })),
       ),
     ]);
-    return { canLogOut: auth !== null, store: config.store.plugin, backlog, memoryUse, runs };
+    return { user, store: config.store.plugin, backlog, memoryUse, runs };
   }
 
   async function showThread(thread: ThreadView): Promise<ThreadDetail> {
@@ -134,21 +135,21 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
   }
 
   /** 最初の指示と一緒に会話を作る。ここより後に会話の記録を書くのは、タスクを取った Pod だけ。 */
-  async function createThread(input: Record<string, unknown>) {
+  async function createThread(input: Record<string, unknown>, user: User | null) {
     const bot = config.bots.find((candidate) => candidate.id === input.botId);
     if (!bot) throw new HttpError(400, "Bot が見つかりません");
     const { threadId } = input;
     if (typeof threadId !== "string" || !ID_PATTERN.test(threadId)) throw new HttpError(400, "threadId に UUID を入れてください");
     const { id, text } = instruction(input);
     const now = Date.now();
-    const thread: Thread = { botId: bot.id, title: titleOf(text), createdAt: now, updatedAt: now };
-    await submit(threadId, id, text, [{ table: "threads", id: threadId, data: thread }]);
+    const thread: Thread = { botId: bot.id, title: titleOf(text), createdAt: now, updatedAt: now, ...(user && { createdBy: user }) };
+    await submit(threadId, id, text, user, [{ table: "threads", id: threadId, data: thread }]);
     return accepted(threadId, id);
   }
 
-  async function addMessage(threadId: string, input: Record<string, unknown>) {
+  async function addMessage(threadId: string, input: Record<string, unknown>, user: User | null) {
     const { id, text } = instruction(input);
-    await submit(threadId, id, text, []);
+    await submit(threadId, id, text, user, []);
     return accepted(threadId, id);
   }
 
@@ -158,18 +159,19 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
     return { thread, messages };
   }
 
-  async function submit(threadId: string, messageId: string, text: string, extra: NewRecord[]): Promise<void> {
+  async function submit(threadId: string, messageId: string, text: string, user: User | null, extra: NewRecord[]): Promise<void> {
     if (((await store.memoryUse()) ?? 0) > maxMemoryUse) {
       throw new HttpError(503, "Redis の空き容量が少ないので、新しい指示を受け付けていません");
     }
-    const message: Message = { threadId, role: "user", text, createdAt: Date.now() };
+    const message: Message = { threadId, role: "user", text, createdAt: Date.now(), ...(user && { author: user }) };
     const result = await store.submit(threadId, messageId, [...extra, { table: "messages", id: messageId, data: message }]);
     if (result === "conflict") throw new HttpError(409, "同じ ID の会話がすでにあります");
     // 受け付けたと答えるのは、Redis のディスクに残ったと確かめてから。
     await store.confirmDurable();
   }
 
-  async function stop(threadId: string) {
+  async function stop(threadId: string, user: User | null) {
+    log.info("停止を受け付けました", { threadId, userId: user?.id });
     await store.stop(threadId);
     await store.confirmDurable();
     return (await store.viewThreads([threadId]))[0];

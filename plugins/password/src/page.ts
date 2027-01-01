@@ -26,8 +26,8 @@ const HEADERS = {
   "referrer-policy": "same-origin",
 };
 
-/** スクリプトを使わない、ログインの画面。next は safePath を通した値だけを渡す。 */
-export function loginPage(status: number, next: string, error?: string): Response {
+/** スクリプトを使わない、ログインの画面。next は safePath を通した値だけを渡す。name は入力された値なので、エスケープして入れる。 */
+export function loginPage(status: number, next: string, name: string, error?: string): Response {
   return new Response(`<!doctype html>
 <html lang="ja">
 <head>
@@ -40,10 +40,15 @@ export function loginPage(status: number, next: string, error?: string): Respons
 <form method="post" action="/auth/login">
 <h1>Du et Yourself</h1>
 <input type="hidden" name="next" value="${next}">
-<label>パスワード<input type="password" name="password" autocomplete="current-password" required autofocus></label>
+<label>ユーザー名<input name="username" value="${escape(name)}" autocomplete="username" autocapitalize="none" spellcheck="false" required${name ? "" : " autofocus"}></label>
+<label>パスワード<input type="password" name="password" autocomplete="current-password" required${name ? " autofocus" : ""}></label>
 ${error ? `<p role="alert">${error}</p>\n` : ""}<button type="submit">ログイン</button>
 </form>
 </body>
 </html>
 `, { status, headers: HEADERS });
+}
+
+function escape(text: string): string {
+  return text.slice(0, 100).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 }

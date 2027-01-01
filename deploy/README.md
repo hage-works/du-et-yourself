@@ -24,7 +24,7 @@ Orchestrator の Pod 2 つと Redis 1 つを、名前空間 `du-et-yourself` に
    ```
 
 3. Argo CD などで適用する。
-4. 手元から開き、`LOGIN_PASSWORD` のパスワードでログインする。Orchestrator は、`ALLOWED_HOSTS`（初期値は `localhost:8080`）にない名前で開かれると断る。
+4. 手元から開き、`config.yaml` の `auth.users` に書いた利用者でログインする。Orchestrator は、`ALLOWED_HOSTS`（初期値は `localhost:8080`）にない名前で開かれると断る。
 
    ```sh
    kubectl port-forward --namespace du-et-yourself service/orchestrator 8080
