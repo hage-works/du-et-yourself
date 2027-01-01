@@ -4,11 +4,14 @@ import { eq, safeRandomUUID, useLiveQuery } from "@tanstack/react-db";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { ModelChoice } from "@du-et-yourself/core/records";
 import type { MessageView } from "@du-et-yourself/core/views";
 import { reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
+import { useModels } from "../lib/models.ts";
 import { drafts, loaded, messages, openThread, outgoing, resend, send, stop, threads, type Outgoing } from "../lib/replica.ts";
 import { Composer } from "./composer.tsx";
+import { labelOf, ModelPicker } from "./model-picker.tsx";
 import { Markdown } from "./markdown.tsx";
 import { STATE_LABELS } from "./shell.tsx";
 
@@ -51,7 +54,9 @@ function Thread({ threadId }: { threadId: string }) {
   const { data: load } = useLiveQuery({
     query: (q) => q.from({ row: loaded }).where(({ row }) => eq(row.threadId, threadId)).findOne(),
   });
-  const { nameOf } = useBots();
+  const { bots, nameOf } = useBots();
+  const models = useModels(thread?.state);
+  const [picked, setPicked] = useState<ModelChoice | null>(null);
 
   if (load?.state === "missing" || (load?.state === "ready" && !thread && sending.length === 0)) return <Missing />;
 
@@ -59,6 +64,16 @@ function Thread({ threadId }: { threadId: string }) {
   const unconfirmed = new Set(sending.map((row) => row.id));
   const botId = thread?.botId ?? sending[0]?.botId;
   const botName = botId ? nameOf(botId) : "";
+  // 選び直すまでは、前の指示と同じ選び方を続ける。
+  const llm = bots.find((bot) => bot.id === botId)?.llm;
+  const choice = picked
+    ?? recorded.findLast((message) => message.choice !== undefined)?.choice
+    ?? sending.at(-1)?.choice
+    ?? (llm === undefined ? null : { by: "person" as const, llm });
+  const unanswered = thread?.state === "idle" && sending.length === 0 ? unansweredText(recorded) : null;
+  const ask = (text: string) => {
+    if (choice) send({ id: safeRandomUUID(), threadId, botId: null, text, choice });
+  };
   const waiting = thread !== undefined && thread.state !== "idle" && !draft;
   return (
     <section className="conversation">
@@ -93,12 +108,19 @@ function Thread({ threadId }: { threadId: string }) {
         {thread && thread.state !== "idle" && (
           <StopButton threadId={threadId} recorded={thread.state === "stopping" && !thread.$hasPendingWrites} />
         )}
+        {unanswered !== null && choice && (
+          <div className="stop">
+            <button type="button" onClick={() => ask(unanswered)}>同じ指示を{labelOf(choice)}に送る</button>
+          </div>
+        )}
         <Composer
           label="指示"
           // 最初の指示が記録されるまで、続きの指示を受け付ける会話がない。
-          disabled={!thread}
-          onSend={(text) => send({ id: safeRandomUUID(), threadId, botId: null, text })}
-        />
+          disabled={!thread || !choice}
+          onSend={ask}
+        >
+          {choice && <ModelPicker models={models} choice={choice} onChange={setPicked} />}
+        </Composer>
       </footer>
     </section>
   );
@@ -128,16 +150,27 @@ function StopButton({ threadId, recorded }: { threadId: string; recorded: boolea
   );
 }
 
+/** 最後が答えではなく知らせで終わっていれば、その前の、まだ答えのない指示。 */
+function unansweredText(recorded: MessageView[]): string | null {
+  if (recorded.at(-1)?.role !== "notice") return null;
+  const { taskId } = recorded.at(-1)!;
+  const before = recorded.findLastIndex((message) => message.role !== "user" && message.taskId !== taskId);
+  const texts = recorded.slice(before + 1).filter((message) => message.role === "user").map((message) => message.text);
+  return texts.length === 0 ? null : texts.join("\n\n");
+}
+
 function Message({ message, botName }: { message: MessageView; botName: string }) {
-  const { role, text, createdAt, author } = message;
+  const { role, text, createdAt, author, answeredBy } = message;
   return (
     <li className={`message ${role}`}>
       {role === "bot" ? <Markdown text={text} /> : <p className="text">{text}</p>}
       <span className="meta">
         {role === "bot" && `${botName}・`}
+        {answeredBy && `${answeredBy.llm}${answeredBy.chosenBy === "ai" ? "（AI が選択）" : ""}・`}
         {author && `${author.name}・`}
         {timeOf(createdAt)}
         {role === "user" && "・記録済み"}
+        {answeredBy?.reason && <span className="reason">選んだ理由: {answeredBy.reason}</span>}
       </span>
     </li>
   );
@@ -166,6 +199,15 @@ function Scroller({ contentKey, children }: { contentKey: string; children: Reac
   useLayoutEffect(() => {
     if (atBottom.current) element.current?.scrollTo({ top: element.current.scrollHeight });
   }, [contentKey]);
+  // 下の欄の高さが変わって見える範囲が縮んでも、一番下を見せ続ける。
+  useEffect(() => {
+    const target = element.current!;
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) target.scrollTo({ top: target.scrollHeight });
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
   return (
     <div
       className="scroller"

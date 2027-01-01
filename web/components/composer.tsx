@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, type KeyboardEvent } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 
-type Props = { label: string; disabled?: boolean; onSend: (text: string) => void };
+type Props = { label: string; disabled?: boolean; onSend: (text: string) => void; children?: ReactNode };
 
-export function Composer({ label, disabled = false, onSend }: Props) {
+export function Composer({ label, disabled = false, onSend, children }: Props) {
   const [text, setText] = useState("");
   const ready = !disabled && text.trim() !== "";
   const submit = () => {
@@ -33,6 +33,7 @@ export function Composer({ label, disabled = false, onSend }: Props) {
         />
         <button type="submit" disabled={!ready}>送信</button>
       </div>
+      {children}
       <p className="meta hint">Enter で送信、Shift + Enter で改行</p>
     </form>
   );

@@ -6,6 +6,17 @@ models:
     model: claude-opus-5-6
     # 全 Bot の合計。Claude Pro の利用枠を使い切らないための上限。
     maxRunsPerDay: 50
+    # 向き不向き。モデルを選ぶ人と、選ぶのを任された AI に見せる
+    description: 難しい判断や調べものに向く。利用枠がある
+  # 家の機械で動かす LLM（llama.cpp の llama-server）も使うなら、環境変数 LLAMA_SERVER_API_KEY を足して有効にする。
+  # deploy/base の NetworkPolicy は家の中への通信を断るので、この宛先だけを許す NetworkPolicy も足す
+  # home:
+  #   plugin: llama-server
+  #   url: http://192.0.2.10:8080
+  #   model: qwen4-35b
+  #   maxRunsPerDay: 500
+  #   description: 家の機械で動き、利用枠を使わない。難しい判断には向かない
+  #   unreachable: 家の機械が眠っています。起こしてから、もう一度送ってください。
 
 bots:
   - id: secretary

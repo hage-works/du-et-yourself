@@ -18,6 +18,10 @@ export type ModelConfig = {
   model: string;
   /** 1 日に呼べる回数。全 Bot の合計。 */
   maxRunsPerDay: number;
+  /** 向き不向き。モデルを選ぶ人と AI に見せる。 */
+  description?: string;
+  /** プラグインに渡す設定。中身はプラグインが確かめる。 */
+  settings: Dict;
 };
 
 export type PluginChoice = {
@@ -43,15 +47,16 @@ export function parseConfig(source: string): Config {
   const models: Record<string, ModelConfig> = {};
   for (const [name, raw] of Object.entries(dict(root.models, "models"))) {
     const path = `models.${name}`;
-    const model = dict(raw, path);
-    known(model, ["plugin", "model", "maxRunsPerDay"], path);
-    if (!Number.isInteger(model.maxRunsPerDay) || (model.maxRunsPerDay as number) < 1) {
+    const { plugin, model, maxRunsPerDay, description, ...settings } = dict(raw, path);
+    if (!Number.isInteger(maxRunsPerDay) || (maxRunsPerDay as number) < 1) {
       throw new ConfigError(`${path}.maxRunsPerDay に 1 以上の整数を書いてください`);
     }
     models[name] = {
-      plugin: text(model.plugin, `${path}.plugin`),
-      model: text(model.model, `${path}.model`),
-      maxRunsPerDay: model.maxRunsPerDay as number,
+      plugin: text(plugin, `${path}.plugin`),
+      model: text(model, `${path}.model`),
+      maxRunsPerDay: maxRunsPerDay as number,
+      ...(description !== undefined && { description: text(description, `${path}.description`) }),
+      settings,
     };
   }
 

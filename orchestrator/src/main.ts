@@ -3,6 +3,7 @@ import { getLogger } from "@logtape/logtape";
 import { parseConfig } from "@du-et-yourself/core/config";
 import { Flusher, restoreIfEmpty } from "@du-et-yourself/core/flusher";
 import type { PluginContext } from "@du-et-yourself/core/ports";
+import { ModelCatalog } from "@du-et-yourself/core/models";
 import { checkTimeZone } from "@du-et-yourself/core/time";
 import { Worker } from "@du-et-yourself/core/worker";
 import { createApp } from "@du-et-yourself/core/http/app";
@@ -49,13 +50,15 @@ if (backing) {
   if (restored > 0) log.info("本体から記録を読み戻しました", { records: restored });
 }
 const plugins = createModels(config, context);
-const worker = new Worker(store, config, plugins);
+const models = new ModelCatalog(store, config, plugins);
+const worker = new Worker(store, config, plugins, {}, models);
 const flusher = backing && new Flusher(store, backing);
 const siteDirectory = process.env.SITE_DIR;
 const handle = createApp({
   store,
   config,
   auth,
+  models,
   plugins,
   ...(siteDirectory && { site: await loadSite(siteDirectory) }),
   allowedHosts: env("ALLOWED_HOSTS", `localhost:${port},127.0.0.1:${port}`).split(","),

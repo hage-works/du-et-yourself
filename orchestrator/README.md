@@ -30,6 +30,21 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - 画面のファイルも Orchestrator が配信します。`/chat/会話ID` は、どの会話でも同じ `chat.html` を返し、ID はブラウザが URL から読みます。
 - モデル、本体、認証は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
 
+## モデルの選び方
+
+どのモデルに答えさせるかは、指示を送るたびに、人が選ぶか、AI に選ばせます。利用枠が切れた、機械が眠っている、といった条件で、プログラムがモデルを切り替えることはありません。
+
+- 画面の「答えるモデル」で選ぶ。選び直すまでは、その会話の前の指示と同じ選び方を続ける。新しい会話は、`bots[].llm` のモデルから始まる。
+- 選ぶ材料として、モデルの説明（`models.*.description`）、契約の枠の残り、今日呼んだ回数、使える道具、いま呼べるかを見せる（`GET /api/models`）。呼べないモデルも選べる。
+- 「AI に選ばせる」にすると、同じ材料と指示をモデルに渡し、どれに答えさせるかを聞く。聞く相手は `bots[].llm` のモデルで、そのモデルが答えられなければ、次のモデルに聞く。AI は、決めずに人に聞き返すこともできる。1 回多く呼ぶので、その分も `maxRunsPerDay` に数える。
+- 選んだモデルを使えなければ、理由を会話に出して終わる。別のモデルを選ぶか、機械を起こしてから、同じ指示を送り直せる。
+- 答えには、答えたモデルと、AI が選んだときはその理由を残す。
+
+| プラグイン | 中身 |
+| --- | --- |
+| `claude-pro` | Claude Pro の利用枠で Claude を呼ぶ |
+| `llama-server` | llama.cpp の llama-server を呼ぶ。`url` に場所、`unreachable` に、つながらないときに見せる文（眠っている機械の起こし方など）を書く。道具には対応していない |
+
 ## 枠とクレジットの残り
 
 画面に、モデルの提供元ごとの残りをいつも出します。`GET /api/status` の `quotas` でも読めます。人と AI がモデルを選ぶときの材料で、残りを見て自動で切り替えることはしません。
@@ -51,7 +66,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 ## Bot に持たせる道具
 
-`config.yaml` の `bots[].tools` に書いた道具だけを使えます。書かなければ会話だけをします。モデルのプラグインが対応していない道具を書くと、始める前に断ります。
+`config.yaml` の `bots[].tools` に書いた道具だけを使えます。書かなければ会話だけをします。`bots[].llm` のモデルのプラグインが対応していない道具を書くと、始める前に断ります。道具に対応していない別のモデルを選んだときは、道具なしで答えます。
 
 | 名前 | できること |
 | --- | --- |
@@ -96,6 +111,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | `LOG_LEVEL` | `debug`、`info`、`warning`、`error` など。初期値は `info` |
 | `LOGIN_PASSWORD_<利用者の id>` | 秘密。認証に `password` を選んだときだけ使う。利用者ごとに 1 つ。id は大文字にする（`alice` なら `LOGIN_PASSWORD_ALICE`）。12 文字以上。ほかで使っていないものにする |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |
+| `LLAMA_SERVER_API_KEY` | 秘密。モデルに `llama-server` を選んだときだけ使う。llama-server の `--api-key` と同じ値 |
 | `GOOGLE_SERVICE_ACCOUNT_KEY` | 秘密。本体に `sheets` を選んだときだけ使う。Google のサービスアカウントの鍵（JSON の全体）。作り方は [`plugins/sheets/README.md`](../plugins/sheets/README.md) |
 | `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |
 

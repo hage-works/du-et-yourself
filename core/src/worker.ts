@@ -2,10 +2,12 @@ import { hostname } from "node:os";
 import { getLogger, withContext } from "@logtape/logtape";
 import type { RedisStore, Claim } from "./redis/store.ts";
 import { LostLeaseError } from "./redis/store.ts";
-import type { BotConfig, Config, ModelConfig } from "./config.ts";
+import { CHOOSER_SYSTEM_PROMPT, chooserPrompt, parseDecision } from "./choice.ts";
+import type { BotConfig, Config } from "./config.ts";
 import { newId } from "./id.ts";
-import type { ModelPlugin, ModelResult } from "./ports.ts";
-import type { Message, NewRecord, Task, Thread } from "./records.ts";
+import { ModelCatalog } from "./models.ts";
+import type { ModelPlugin, ModelRequest, ModelResult } from "./ports.ts";
+import type { AnsweredBy, LlmCall, Message, NewRecord, Task, Thread } from "./records.ts";
 import { today } from "./time.ts";
 
 const log = getLogger(["du-et-yourself", "core", "worker"]);
@@ -28,12 +30,16 @@ export const DEFAULT_WORKER_OPTIONS: WorkerOptions = {
   maxAttempts: 3,
 };
 
+/** 取ったタスクを持ち続けている間のもの。 */
+type Lease = { abort: AbortController; release: () => void };
+
 /** 列からタスクを取り、Bot としてモデルを呼ぶ。どの Pod でも同じように動く。 */
 export class Worker {
   readonly name = `${hostname()}:${process.pid}`;
   private readonly store: RedisStore;
   private readonly config: Config;
   private readonly plugins: Map<string, ModelPlugin>;
+  private readonly models: ModelCatalog;
   private readonly options: WorkerOptions;
   private readonly running = new Map<string, AbortController>();
   private readonly active = new Set<Promise<void>>();
@@ -44,10 +50,14 @@ export class Worker {
   private unsubscribe: (() => Promise<void>)[] = [];
 
   /** plugins は、設定の models の名前から引く。 */
-  constructor(store: RedisStore, config: Config, plugins: Map<string, ModelPlugin>, options: Partial<WorkerOptions> = {}) {
+  constructor(
+    store: RedisStore, config: Config, plugins: Map<string, ModelPlugin>, options: Partial<WorkerOptions> = {},
+    models = new ModelCatalog(store, config, plugins),
+  ) {
     this.store = store;
     this.config = config;
     this.plugins = plugins;
+    this.models = models;
     this.options = { ...DEFAULT_WORKER_OPTIONS, ...options };
   }
 
@@ -121,24 +131,31 @@ export class Worker {
     }
 
     const bot = this.config.bots.find((candidate) => candidate.id === thread.botId);
-    const model = bot && this.config.models[bot.llm];
-    const plugin = bot && this.plugins.get(bot.llm);
-    if (!bot || !model || !plugin) {
+    if (!bot) {
       return this.end(claim, thread, task, "failed", `Bot「${thread.botId}」が config.yaml にありません。`);
     }
 
-    if (!(await this.store.reserveRun(today(), bot.llm, model.maxRunsPerDay))) {
-      return this.end(claim, thread, task, "limited", `今日の上限（${model.maxRunsPerDay} 回）に達したので、実行しませんでした。`);
+    // 前に始めた試みが途中で落ちていても、ここから先は期限を延ばし続ける。
+    const lease = this.hold(claim);
+    const calls: NewRecord[] = [];
+    try {
+      // 取ってから受け付け開始までの間に押された「停止」を拾う。
+      if ((await this.store.renew(claim, this.options.leaseMs)) === "stop") lease.abort.abort("stop");
+      const messages = await this.store.listMessages(claim.threadId);
+      const answeredBy = await this.decide(claim, bot, messages, lease.abort.signal, calls);
+      if (lease.abort.signal.reason === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
+      if (lease.abort.signal.aborted) return await this.end(claim, thread, task, "stopped", "停止しました。", calls);
+      if ("undecided" in answeredBy) {
+        return await this.end(claim, thread, task, "undecided", `${answeredBy.undecided}\nモデルを選んで、もう一度送ってください。`, calls);
+      }
+      await this.answer(claim, thread, task, bot, messages, answeredBy, lease, calls);
+    } finally {
+      lease.release();
     }
-
-    await this.store.writeAs(claim, [{ table: "tasks", id: claim.taskId, data: task }]);
-    log.info("モデルを呼びます", { botId: bot.id, plugin: plugin.name, model: model.model });
-    await this.callModel(claim, thread, task, bot, model, plugin);
   }
 
-  private async callModel(
-    claim: Claim, thread: Thread, task: Task, bot: BotConfig, model: ModelConfig, plugin: ModelPlugin,
-  ): Promise<void> {
+  /** タスクの期限を延ばし続け、停止と引き取りを signal で知らせる。 */
+  private hold(claim: Claim): Lease {
     const abort = new AbortController();
     this.running.set(claim.threadId, abort);
     const heartbeat = setInterval(() => {
@@ -147,72 +164,127 @@ export class Worker {
         (error) => { if (error instanceof LostLeaseError) abort.abort("lost"); },
       );
     }, this.options.leaseMs / 4);
-    const text = new TextBatcher((offset, chunk) => this.store.appendDraft(claim, offset, chunk));
-    const startedAt = Date.now();
-    let result: ModelResult;
-    try {
-      // 取ってから受け付け開始までの間に押された「停止」を拾う。
-      if ((await this.store.renew(claim, this.options.leaseMs)) === "stop") abort.abort("stop");
-      abort.signal.throwIfAborted();
-
-      const messages = await this.store.listMessages(claim.threadId);
-      // 前の試みが途中で落ちていたら、そのセッションは使わず、保存済みの会話から作り直す。
-      const resume = claim.attempt === 1 && thread.resume?.plugin === plugin.name ? thread.resume : undefined;
-      result = await plugin.run({
-        threadId: claim.threadId,
-        model: model.model,
-        systemPrompt: bot.systemPrompt,
-        prompt: buildPrompt(messages, claim.messageIds, resume === undefined),
-        tools: bot.tools,
-        ...(resume && { resume }),
-        signal: abort.signal,
-        onText: (chunk) => text.push(chunk),
-      });
-    } catch (error) {
-      if (error instanceof LostLeaseError) throw error;
-      result = { kind: "failed", reason: error instanceof Error ? error.message : String(error), usage: null, costUsd: null };
-    } finally {
-      clearInterval(heartbeat);
-      this.running.delete(claim.threadId);
-      await text.flush();
-    }
-
-    if (abort.signal.reason === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
-
-    const call: NewRecord = {
-      table: "llm_calls",
-      id: newId(),
-      data: {
-        threadId: claim.threadId,
-        taskId: claim.taskId,
-        purpose: "conversation",
-        plugin: plugin.name,
-        model: model.model,
-        usage: "usage" in result ? result.usage : null,
-        estimatedCostUsd: "costUsd" in result ? result.costUsd : null,
-        durationMs: Date.now() - startedAt,
-        at: startedAt,
+    return {
+      abort,
+      release: () => {
+        clearInterval(heartbeat);
+        if (this.running.get(claim.threadId) === abort) this.running.delete(claim.threadId);
       },
     };
+  }
+
+  /** どのモデルに答えさせるか。人が指していればそのまま従い、任されていれば AI に聞く。ここに切り替えの規則は置かない。 */
+  private async decide(
+    claim: Claim, bot: BotConfig, messages: { id: string; data: Message }[], signal: AbortSignal, calls: NewRecord[],
+  ): Promise<AnsweredBy | { undecided: string }> {
+    const choice = claim.messageIds
+      .map((id) => messages.find((message) => message.id === id)?.data.choice)
+      .findLast((candidate) => candidate !== undefined);
+    const named = (llm: string, chosenBy: AnsweredBy["chosenBy"]): AnsweredBy | { undecided: string } => {
+      const model = this.config.models[llm];
+      return model ? { llm, model: model.model, chosenBy } : { undecided: `選んだモデル ${llm} が config.yaml にありません。` };
+    };
+    if (choice?.by !== "ai") return choice ? named(choice.llm, "person") : named(bot.llm, "default");
+
+    const models = await this.models.list();
+    const instruction = buildPrompt(messages, claim.messageIds, false);
+    const recent = messages
+      .filter(({ id, data }) => !claim.messageIds.includes(id) && data.role !== "notice")
+      .slice(-4)
+      .map(({ data }) => ({ from: data.role === "user" ? "user" : "bot", text: data.text.slice(0, 1_000) }));
+    // 判断を頼む相手は、Bot のいつものモデルから順に当たる。頼めなかったことも、次の相手に材料として渡す。
+    const failures = new Map<string, string>();
+    const judges = models.toSorted((a, b) => Number(b.name === bot.llm) - Number(a.name === bot.llm));
+    for (const { name, model, availability, limit } of judges) {
+      if (signal.aborted) break;
+      const plugin = this.plugins.get(name);
+      if (!plugin || !availability.ready) continue;
+      if (!(await this.store.reserveRun(today(), name, limit))) continue;
+      log.info("どのモデルに答えさせるかを AI に聞きます", { plugin: plugin.name, model });
+      const startedAt = Date.now();
+      const result = await run(plugin, {
+        threadId: claim.threadId,
+        model,
+        systemPrompt: CHOOSER_SYSTEM_PROMPT,
+        prompt: chooserPrompt(instruction, recent, models, failures),
+        tools: [],
+        signal,
+        onText: () => {},
+      });
+      calls.push(callRecord(claim, "choice", plugin.name, model, result, startedAt));
+      if (result.kind !== "answer") {
+        if (!signal.aborted) log.warn("AI に選ばせられませんでした", { model, reason: reasonOf(result) });
+        failures.set(name, reasonOf(result));
+        continue;
+      }
+      const decision = parseDecision(result.text, models.map((candidate) => candidate.name));
+      if (!decision) {
+        log.warn("AI の選んだ結果を読めませんでした", { model });
+        continue;
+      }
+      if (decision.llm === null) return { undecided: `AI はモデルを決めず、あなたに聞くことにしました。${decision.reason}` };
+      return { llm: decision.llm, model: this.config.models[decision.llm]!.model, chosenBy: "ai", reason: decision.reason };
+    }
+    return { undecided: "AI に選ばせようとしましたが、判断できるモデルがありませんでした。" };
+  }
+
+  private async answer(
+    claim: Claim, thread: Thread, task: Task, bot: BotConfig, messages: { id: string; data: Message }[],
+    answeredBy: AnsweredBy, lease: Lease, calls: NewRecord[],
+  ): Promise<void> {
+    const { llm, model } = answeredBy;
+    const plugin = this.plugins.get(llm);
+    if (!plugin) return this.end(claim, thread, task, "failed", `モデル ${llm} のプラグインがありません。`, calls);
+    const limit = this.config.models[llm]!.maxRunsPerDay;
+    if (!(await this.store.reserveRun(today(), llm, limit))) {
+      return this.end(claim, thread, task, "limited", `${llm} の今日の上限（${limit} 回）に達したので、実行しませんでした。`, calls);
+    }
+    await this.store.writeAs(claim, [{ table: "tasks", id: claim.taskId, data: task }]);
+    log.info("モデルを呼びます", { botId: bot.id, plugin: plugin.name, model, chosenBy: answeredBy.chosenBy });
+
+    const { signal } = lease.abort;
+    const text = new TextBatcher((offset, chunk) => this.store.appendDraft(claim, offset, chunk));
+    const startedAt = Date.now();
+    // 前の試みが途中で落ちていたら、そのセッションは使わず、保存済みの会話から作り直す。
+    const resume = claim.attempt === 1 && thread.resume?.plugin === plugin.name ? thread.resume : undefined;
+    const missing = bot.tools.filter((tool) => !plugin.tools.includes(tool));
+    const result = await run(plugin, {
+      threadId: claim.threadId,
+      model,
+      systemPrompt: missing.length === 0
+        ? bot.systemPrompt
+        : `${bot.systemPrompt}\n\nこの回は、次の道具を使えません: ${missing.join("、")}。使ったふりをせず、必要なら使えないと書いてください。`,
+      prompt: buildPrompt(messages, claim.messageIds, resume === undefined),
+      tools: bot.tools.filter((tool) => plugin.tools.includes(tool)),
+      ...(resume && { resume }),
+      signal,
+      onText: (chunk) => text.push(chunk),
+    });
+    lease.release();
+    if (result.kind === "unavailable") this.models.forget(llm);
+    await text.flush();
+    if (signal.reason === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
+
+    const extra = [...calls, callRecord(claim, "conversation", plugin.name, model, result, startedAt)];
     if (result.kind === "answer") {
       const { resume: _previous, ...rest } = thread;
       const next = result.session ? { ...rest, resume: { plugin: plugin.name, ...result.session } } : rest;
-      return this.end(claim, next, task, "done", result.text, [call]);
+      return this.end(claim, next, task, "done", result.text, extra, answeredBy);
     }
-    if (abort.signal.aborted) return this.end(claim, thread, task, "stopped", "停止しました。", [call]);
-    if (result.kind === "limited") {
-      const until = result.resetsAt
-        ? `${new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "short" }).format(result.resetsAt)} に戻ります。`
-        : "";
-      return this.end(claim, thread, task, "limited", `モデルの利用枠を使い切りました。${until}`, [call]);
-    }
-    log.error("モデルの呼び出しに失敗しました", { reason: result.reason });
-    return this.end(claim, thread, task, "failed", `モデルの呼び出しに失敗しました: ${result.reason}`, [call]);
+    if (signal.aborted) return this.end(claim, thread, task, "stopped", "停止しました。", extra);
+    if (result.kind === "failed") log.error("モデルの呼び出しに失敗しました", { model, reason: result.reason });
+    else log.warn("モデルを使えませんでした", { model, reason: reasonOf(result) });
+    const why = answeredBy.reason === undefined ? "" : `\nAI が ${llm} を選んだ理由: ${answeredBy.reason}`;
+    return this.end(
+      claim, thread, task, result.kind === "limited" ? "limited" : "failed",
+      (result.kind === "failed" ? `${llm} の呼び出しに失敗しました: ${result.reason}` : reasonOf(result, llm)) + why, extra,
+    );
   }
 
   /** 結果のメッセージ、タスクの状態、会話の状態を一度に書き、次の指示へ進める。 */
   private async end(
     claim: Claim, thread: Thread, task: Task, state: Exclude<Task["state"], "running">, text: string, extra: NewRecord[] = [],
+    answeredBy?: AnsweredBy,
   ): Promise<void> {
     const now = Date.now();
     const answered = state === "done";
@@ -222,7 +294,7 @@ export class Worker {
       {
         table: "messages",
         id: newId(now),
-        data: { threadId: claim.threadId, role: answered ? "bot" : "notice", text, createdAt: now, taskId: claim.taskId },
+        data: { threadId: claim.threadId, role: answered ? "bot" : "notice", text, createdAt: now, taskId: claim.taskId, ...(answeredBy && { answeredBy }) },
       },
       {
         table: "tasks",
@@ -234,6 +306,44 @@ export class Worker {
     ]);
     log.info("タスクを終えました", { state, durationMs: now - task.startedAt });
   }
+}
+
+/** プラグインの例外も、失敗の結果として扱う。 */
+async function run(plugin: ModelPlugin, request: ModelRequest): Promise<ModelResult> {
+  try {
+    request.signal.throwIfAborted();
+    return await plugin.run(request);
+  } catch (error) {
+    return { kind: "failed", reason: error instanceof Error ? error.message : String(error), usage: null, costUsd: null };
+  }
+}
+
+function reasonOf(result: Exclude<ModelResult, { kind: "answer" }>, llm = "このモデル"): string {
+  if (result.kind !== "limited") return result.reason;
+  const until = result.resetsAt
+    ? `${new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "short" }).format(result.resetsAt)} に戻ります。`
+    : "";
+  return `${llm} の利用枠を使い切りました。${until}`;
+}
+
+function callRecord(
+  claim: Claim, purpose: LlmCall["purpose"], plugin: string, model: string, result: ModelResult, startedAt: number,
+): NewRecord {
+  return {
+    table: "llm_calls",
+    id: newId(),
+    data: {
+      threadId: claim.threadId,
+      taskId: claim.taskId,
+      purpose,
+      plugin,
+      model,
+      usage: "usage" in result ? result.usage : null,
+      estimatedCostUsd: "costUsd" in result ? result.costUsd : null,
+      durationMs: Date.now() - startedAt,
+      at: startedAt,
+    },
+  };
 }
 
 const HISTORY_CHARS = 60_000;

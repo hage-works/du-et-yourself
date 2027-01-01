@@ -4,11 +4,12 @@ import type {
 } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import claudePro from "@du-et-yourself/plugin-claude-pro";
+import llamaServer from "@du-et-yourself/plugin-llama-server";
 import password from "@du-et-yourself/plugin-password";
 import sheets from "@du-et-yourself/plugin-sheets";
 
 /** 使えるプラグイン。足すときは、パッケージを作ってここに並べる。どれを使うかは config.yaml で選ぶ。 */
-const MODELS: ModelPluginFactory[] = [claudePro];
+const MODELS: ModelPluginFactory[] = [claudePro, llamaServer];
 const STORES: BackingStoreFactory[] = [sheets];
 const AUTHS: AuthPluginFactory[] = [password];
 
@@ -22,7 +23,7 @@ function find<T extends { name: string }>(factories: T[], name: string, path: st
 /** 設定の models の名前から、モデルのプラグインを引けるようにする。 */
 export function createModels(config: Config, context: PluginContext): Map<string, ModelPlugin> {
   const models = new Map(
-    Object.entries(config.models).map(([name, { plugin }]) => [name, find(MODELS, plugin, `models.${name}.plugin`).create(context)]),
+    Object.entries(config.models).map(([name, { plugin, settings }]) => [name, find(MODELS, plugin, `models.${name}.plugin`).create(settings, context)]),
   );
   for (const bot of config.bots) {
     const plugin = models.get(bot.llm);

@@ -3,7 +3,8 @@ import type { Config } from "../config.ts";
 import type { AuthPlugin, ModelPlugin } from "../ports.ts";
 import { readQuotas } from "../quotas.ts";
 import { ID_PATTERN, newId } from "../id.ts";
-import type { Message, NewRecord, Thread, User } from "../records.ts";
+import type { Message, ModelChoice, NewRecord, Thread, User } from "../records.ts";
+import type { ModelCatalog } from "../models.ts";
 import { today } from "../time.ts";
 import type { BotView, Status, ThreadDetail, ThreadView } from "../views.ts";
 import { NotDurableError, type RedisStore } from "../redis/store.ts";
@@ -19,6 +20,8 @@ export type AppOptions = {
   allowedHosts: string[];
   /** 開いた人がだれかを確かめる。null なら、つながる人はだれでも開ける。 */
   auth: AuthPlugin | null;
+  /** モデルを選ぶための材料。 */
+  models: ModelCatalog;
   /** Redis のメモリがこの割合を超えたら、新しい指示を断る。 */
   maxMemoryUse?: number;
   /** 枠の残りを聞くモデルのプラグイン。設定の models の名前から引く。 */
@@ -45,7 +48,7 @@ const SECURITY_HEADERS = {
 };
 
 /** 標準の Request を受けて Response を返す。実行環境の HTTP サーバーには依存しない。 */
-export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.9, plugins = new Map(), site }: AppOptions) {
+export function createApp({ store, config, allowedHosts, auth, models, maxMemoryUse = 0.9, plugins = new Map(), site }: AppOptions) {
   return async function handle(request: Request): Promise<Response> {
     try {
       const response = await route(request);
@@ -90,7 +93,8 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
     }
     if (rest.length > 0) throw new HttpError(404, "見つかりません");
     if (id === undefined) {
-      if (resource === "bots" && method === "GET") return json(config.bots.map(({ id, name }): BotView => ({ id, name })));
+      if (resource === "bots" && method === "GET") return json(config.bots.map(({ id, name, llm }): BotView => ({ id, name, llm })));
+      if (resource === "models" && method === "GET") return json(await models.list());
       if (resource === "status" && method === "GET") return json(await status(user));
       if (resource === "changes" && method === "GET") {
         return changesResponse(
@@ -145,15 +149,16 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
     const { threadId } = input;
     if (typeof threadId !== "string" || !ID_PATTERN.test(threadId)) throw new HttpError(400, "threadId に UUID を入れてください");
     const { id, text } = instruction(input);
+    const choice = modelChoice(input.choice);
     const now = Date.now();
     const thread: Thread = { botId: bot.id, title: titleOf(text), createdAt: now, updatedAt: now, ...(user && { createdBy: user }) };
-    await submit(threadId, id, text, user, [{ table: "threads", id: threadId, data: thread }]);
+    await submit(threadId, id, text, choice, user, [{ table: "threads", id: threadId, data: thread }]);
     return accepted(threadId, id);
   }
 
   async function addMessage(threadId: string, input: Record<string, unknown>, user: User | null) {
     const { id, text } = instruction(input);
-    await submit(threadId, id, text, user, []);
+    await submit(threadId, id, text, modelChoice(input.choice), user, []);
     return accepted(threadId, id);
   }
 
@@ -163,11 +168,21 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
     return { thread, messages };
   }
 
-  async function submit(threadId: string, messageId: string, text: string, user: User | null, extra: NewRecord[]): Promise<void> {
+  function modelChoice(value: unknown): ModelChoice | undefined {
+    if (value === undefined) return undefined;
+    const { by, llm } = (value ?? {}) as Record<string, unknown>;
+    if (by === "ai") return { by };
+    if (by === "person" && typeof llm === "string" && Object.hasOwn(config.models, llm)) return { by, llm };
+    throw new HttpError(400, "選んだモデルが見つかりません");
+  }
+
+  async function submit(
+    threadId: string, messageId: string, text: string, choice: ModelChoice | undefined, user: User | null, extra: NewRecord[],
+  ): Promise<void> {
     if (((await store.memoryUse()) ?? 0) > maxMemoryUse) {
       throw new HttpError(503, "Redis の空き容量が少ないので、新しい指示を受け付けていません");
     }
-    const message: Message = { threadId, role: "user", text, createdAt: Date.now(), ...(user && { author: user }) };
+    const message: Message = { threadId, role: "user", text, createdAt: Date.now(), ...(user && { author: user }), ...(choice && { choice }) };
     const result = await store.submit(threadId, messageId, [...extra, { table: "messages", id: messageId, data: message }]);
     if (result === "conflict") throw new HttpError(409, "同じ ID の会話がすでにあります");
     // 受け付けたと答えるのは、Redis のディスクに残ったと確かめてから。

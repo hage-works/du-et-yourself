@@ -40,7 +40,12 @@ export type ModelResult =
       costUsd: number | null;
     }
   | { kind: "limited"; resetsAt?: number }
+  /** 呼ぶ相手が動いていない。reason は、どうすれば使えるかまで、人が読む文で書く。 */
+  | { kind: "unavailable"; reason: string }
   | { kind: "failed"; reason: string; usage: Usage | null; costUsd: number | null };
+
+/** いま呼べるか。呼べなければ、その理由を人が読む文で書く。 */
+export type Availability = { ready: true } | { ready: false; reason: string };
 
 /** 差し込み口: モデル。 */
 export type ModelPlugin = {
@@ -49,6 +54,8 @@ export type ModelPlugin = {
   tools: readonly Tool[];
   /** signal で止められたときは、例外を投げるか failed を返す。 */
   run(request: ModelRequest): Promise<ModelResult>;
+  /** いま呼べるかを、モデルを動かさずに確かめる。なければ、いつでも呼べるとみなす。画面が開いている間、繰り返し呼ばれる。 */
+  check?(): Promise<Availability>;
   /**
    * 契約の枠とクレジットの残り。まだ分からなければ null。枠のない提供元は、この関数を持たない。
    * 画面が 10 秒ごとに呼ぶので、提供元へは毎回問い合わせず、覚えている値を返す。
@@ -98,7 +105,7 @@ export type PluginContext = {
  * プラグインのパッケージが公開するもの。name は config.yaml の plugin に書く名前。
  * 中心はプラグインを知らない。どれを使えるかは orchestrator/src/plugins.ts が決める。
  */
-export type ModelPluginFactory = { name: string; create(context: PluginContext): ModelPlugin };
+export type ModelPluginFactory = { name: string; create(settings: Dict, context: PluginContext): ModelPlugin };
 
 export type BackingStoreFactory = { name: string; create(settings: Dict, context: PluginContext): BackingStore };
 

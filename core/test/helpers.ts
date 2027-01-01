@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import type { Config } from "../src/config.ts";
 import type { BackingStore, ModelPlugin, ModelRequest, ModelResult } from "../src/ports.ts";
-import type { StoredRecord } from "../src/records.ts";
+import type { ModelChoice, StoredRecord } from "../src/records.ts";
 import type { ThreadState } from "../src/views.ts";
 import { newId } from "../src/id.ts";
 import { RedisStore } from "../src/redis/store.ts";
@@ -28,7 +28,7 @@ export async function connect(t: TestContext, prefix = `test:${randomUUID()}:`):
 }
 
 export const config: Config = {
-  models: { fake: { plugin: "claude-pro", model: "fake-model", maxRunsPerDay: 100 } },
+  models: { fake: { plugin: "claude-pro", model: "fake-model", maxRunsPerDay: 100, settings: {} } },
   bots: [{ id: "bot", name: "Bot", llm: "fake", systemPrompt: "test", tools: ["web"] }],
   store: { plugin: "none", settings: {} },
   auth: { plugin: "none", settings: {} },
@@ -43,12 +43,12 @@ export function answer(text: string, sessionId = "s"): ModelResult {
 }
 
 /** 指示を送る。会話がなければ作る。 */
-export async function say(store: RedisStore, text: string, threadId = newId(), id = newId()): Promise<string> {
+export async function say(store: RedisStore, text: string, threadId = newId(), id = newId(), choice?: ModelChoice): Promise<string> {
   const now = Date.now();
   const thread = { botId: "bot", title: text, createdAt: now, updatedAt: now };
   await store.submit(threadId, id, [
     ...((await store.get("threads", threadId)) ? [] : [{ table: "threads" as const, id: threadId, data: thread }]),
-    { table: "messages", id, data: { threadId, role: "user", text, createdAt: now } },
+    { table: "messages", id, data: { threadId, role: "user", text, createdAt: now, ...(choice && { choice }) } },
   ]);
   return threadId;
 }

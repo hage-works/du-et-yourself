@@ -12,6 +12,7 @@ Everything lives in this repository, managed with pnpm workspaces.
 | --- | --- |
 | `core/` | Runs the bots and talks to Redis. Defines the interfaces for plugins, and knows none of them |
 | `plugins/claude-pro/` | Model plugin: Claude, through the Claude Agent SDK |
+| `plugins/llama-server/` | Model plugin: a local model, through llama.cpp's llama-server |
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
 | `plugins/password/` | Auth plugin: a username and password for each user |
 | `orchestrator/` | The program that runs in the cluster. Puts the core and the plugins together |

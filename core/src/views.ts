@@ -1,3 +1,4 @@
+import type { Availability, Tool } from "./ports.ts";
 import type { Message, User } from "./records.ts";
 
 /** 画面（web/）と受け渡す形。画面はこれを Redis の写しとして持つ。 */
@@ -33,7 +34,23 @@ export type Changes = { texts: TextDelta[]; messages: MessageView[]; threads: Th
 /** 会話を開いたとき、作ったとき、指示を送ったときに返す。送ったときの messages は、受け付けた指示だけ。 */
 export type ThreadDetail = { thread: ThreadView; messages: MessageView[] };
 
-export type BotView = { id: string; name: string };
+/** llm は、選ばずに送ったときに答えるモデル。 */
+export type BotView = { id: string; name: string; llm: string };
+
+/** モデルを選ぶための材料。人には画面で見せ、AI には文章にして渡す。 */
+export type ModelView = {
+  /** config.yaml の models の名前。 */
+  name: string;
+  model: string;
+  description: string | null;
+  tools: readonly Tool[];
+  /** 今日呼んだ回数と、その上限。 */
+  used: number;
+  limit: number;
+  availability: Availability;
+  /** 契約の枠の残り。枠のないモデルと、まだ分からないときは null。 */
+  quota: Quota | null;
+};
 
 export type Status = {
   /** ログインしている人。認証を使わない設定なら null。 */

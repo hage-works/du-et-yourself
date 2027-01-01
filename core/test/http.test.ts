@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { Worker } from "../src/worker.ts";
 import { createApp } from "../src/http/app.ts";
 import { changesResponse } from "../src/http/changes.ts";
+import { ModelCatalog } from "../src/models.ts";
 import type { RedisStore } from "../src/redis/store.ts";
 import type { Changes, Snapshot, Status } from "../src/views.ts";
 import type { AuthPlugin, ModelPlugin } from "../src/ports.ts";
@@ -12,7 +13,7 @@ import { answer, cleanup, config, connect, model, say, stateOf, until } from "./
 const ORIGIN = "http://localhost:8080";
 
 function client(store: RedisStore) {
-  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth: null });
+  const handle = createApp({ store, config, models: new ModelCatalog(store, config, new Map()), allowedHosts: ["localhost:8080"], auth: null });
   return async (path: string, input?: unknown, headers: Record<string, string> = {}, origin = ORIGIN) => {
     const response = await handle(new Request(`${origin}/api/${path}`, input === undefined ? { headers } : {
       method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(input),
@@ -63,7 +64,7 @@ type Event = { type: string; id: string; data: Changes & Snapshot };
 
 /** 変化の窓口につなぎ、done が真になるまで受け取る。 */
 async function readChanges(store: RedisStore, after: string | null, done: (events: Event[]) => boolean): Promise<Event[]> {
-  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth: null });
+  const handle = createApp({ store, config, models: new ModelCatalog(store, config, new Map()), allowedHosts: ["localhost:8080"], auth: null });
   const abort = new AbortController();
   const response = await handle(new Request(`${ORIGIN}/api/changes${after ? `?after=${after}` : ""}`, { signal: abort.signal }));
   const events: Event[] = [];
@@ -174,7 +175,7 @@ const auth: AuthPlugin = {
 test("ログインしていない人には、生存確認とログインの場所のほかは何も返さない", async (t) => {
   const store = await connect(t);
   const site = () => new Response("page");
-  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth, site });
+  const handle = createApp({ store, config, models: new ModelCatalog(store, config, new Map()), allowedHosts: ["localhost:8080"], auth, site });
   const get = (path: string, init: RequestInit = {}, origin = ORIGIN) => handle(new Request(`${origin}${path}`, init));
   const thread = await say(store, "A");
 
@@ -228,7 +229,7 @@ test("Pod の間で共有する値は、期限が来ると消える", async (t) 
 
 test("だれが会話を作り、どの指示を書いたかを残す。会話は全員に見える", async (t) => {
   const store = await connect(t);
-  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth });
+  const handle = createApp({ store, config, models: new ModelCatalog(store, config, new Map()), allowedHosts: ["localhost:8080"], auth });
   const as = async (cookie: string, path: string, input?: unknown) => {
     const headers = { cookie, "content-type": "application/json" };
     const response = await handle(new Request(`${ORIGIN}/api/${path}`, input === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(input) }));
@@ -243,6 +244,18 @@ test("だれが会話を作り、どの指示を書いたかを残す。会話�
   assert.deepEqual((await store.get("threads", threadId))?.createdBy, { id: "alice", name: "ALICE" });
 });
 
+test("モデルを選ぶ材料を返し、選んだモデルを指示と一緒に残す", async (t) => {
+  const store = await connect(t);
+  const api = client(store);
+  assert.deepEqual((await api("models")).body, [
+    { name: "fake", model: "fake-model", description: null, tools: [], used: 0, limit: 100, availability: { ready: true }, quota: null },
+  ]);
+  const input = { threadId: randomUUID(), botId: "bot", id: randomUUID(), text: "A" };
+  assert.equal((await api("threads", { ...input, choice: { by: "person", llm: "gpt" } })).status, 400);
+  const { body } = await api("threads", { ...input, choice: { by: "ai" } });
+  assert.deepEqual(body.messages[0].choice, { by: "ai" });
+});
+
 test("枠の残りをプラグインごとに返し、1 つが失敗してもほかは返す", async (t) => {
   const store = await connect(t);
   const quota = { windows: [{ label: "週", usedPercent: 62, resetsAt: null }], credits: null, asOf: 1 };
@@ -253,7 +266,7 @@ test("枠の残りをプラグインごとに返し、1 つが失敗してもほ
   const plugins = new Map([
     ["opus", shared], ["haiku", shared], ["broken", plugin("b", async () => { throw new Error("読めません"); })], ["local", plugin("c")],
   ]);
-  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth: null, plugins });
+  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth: null, models: new ModelCatalog(store, config, plugins), plugins });
   const { quotas } = await (await handle(new Request("http://localhost:8080/api/status"))).json() as Status;
   assert.deepEqual(quotas, [
     { plugin: "a", models: ["opus", "haiku"], quota },

@@ -1,4 +1,5 @@
-import type { BotView, Status, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
+import type { ModelChoice } from "@du-et-yourself/core/records";
+import type { BotView, ModelView, Status, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
 
 /** Orchestrator が断った。つながらなかったときの例外とは区別する。 */
 export class ApiError extends Error {
@@ -23,10 +24,11 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 
 export const api = {
   bots: () => request<BotView[]>("bots"),
+  models: () => request<ModelView[]>("models"),
   status: () => request<Status>("status"),
   thread: (id: string) => request<ThreadDetail>(`threads/${id}`),
-  createThread: (input: { threadId: string; botId: string; id: string; text: string }) => request<ThreadDetail>("threads", input),
-  addMessage: (threadId: string, input: { id: string; text: string }) => request<ThreadDetail>(`threads/${threadId}/messages`, input),
+  createThread: (input: { threadId: string; botId: string; id: string; text: string; choice: ModelChoice }) => request<ThreadDetail>("threads", input),
+  addMessage: (threadId: string, input: { id: string; text: string; choice: ModelChoice }) => request<ThreadDetail>(`threads/${threadId}/messages`, input),
   /** ログインを終える。次に画面を開くと、ログインから始まる。 */
   logOut: async () => {
     const response = await fetch("/auth/logout", { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });

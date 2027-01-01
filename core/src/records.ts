@@ -16,6 +16,12 @@ export type Thread = {
 
 export type ModelResume = { plugin: string; sessionId: string; costUsd: number };
 
+/** どのモデルに答えさせるか。人が指すか、AI に選ばせる。 */
+export type ModelChoice = { by: "person"; llm: string } | { by: "ai" };
+
+/** 答えたモデルと、それを選んだのがだれか。default は、選ばずに送られた指示を Bot の llm で答えたとき。 */
+export type AnsweredBy = { llm: string; model: string; chosenBy: "person" | "ai" | "default"; reason?: string };
+
 export type Message = {
   threadId: string;
   role: "user" | "bot" | "notice";
@@ -24,9 +30,13 @@ export type Message = {
   author?: User;
   createdAt: number;
   taskId?: string;
+  /** 指示に付く。なければ、Bot の llm が答える。 */
+  choice?: ModelChoice;
+  /** Bot の答えに付く。 */
+  answeredBy?: AnsweredBy;
 };
 
-export type TaskState = "running" | "done" | "failed" | "stopped" | "limited";
+export type TaskState = "running" | "done" | "failed" | "stopped" | "limited" | "undecided";
 
 export type Task = {
   threadId: string;
@@ -43,7 +53,8 @@ export type Task = {
 export type LlmCall = {
   threadId: string;
   taskId: string;
-  purpose: "conversation";
+  /** choice は、どのモデルに答えさせるかを AI が決めた呼び出し。 */
+  purpose: "conversation" | "choice";
   plugin: string;
   model: string;
   /** モデルが使用量を返さなかったときは null。0 と区別する。 */
