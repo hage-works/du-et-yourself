@@ -56,57 +56,36 @@ async function fakeApi(t: TestContext, turns: Turn[]) {
     sessions: new InMemorySessionStore(),
     start: ({ prompt, options }) => query({ prompt, options: { ...options, env: { ...options.env, ANTHROPIC_BASE_URL: url } } }),
   });
-  const run = (prompt: string, resume?: { sessionId: string; costUsd: number }) => plugin.run({
+  const run = (prompt: string) => plugin.run({
     threadId: "t", model: "claude-opus-5-6", systemPrompt: "s", prompt, tools: ["web"],
-    signal: new AbortController().signal, onText: () => {}, ...(resume && { resume }),
+    signal: new AbortController().signal, onText: () => {},
   });
-  return { run, results: () => [...results.values()], turns };
+  return { run, results: () => [...results.values()] };
 }
 
 const fetchPage = (url: string): Turn => ({ tool: "WebFetch", input: { url, prompt: "要約" } });
-const UNKNOWN = /どれにも出てこない URL/;
 const ADDRESS = /IP アドレスとポート番号/;
-// .invalid は必ず名前解決に失敗するので、通した URL でも外には出ない。
-const refused = (result: string | undefined) => UNKNOWN.test(result ?? "") || ADDRESS.test(result ?? "") || /確かめられません/.test(result ?? "");
 
-test("検索結果と利用者の指示に出てきた URL だけを読み、組み立てた URL と IP アドレスは断る", async (t) => {
+test("モデルが組み立てた URL も読み、IP アドレスとポート番号を書いた URL は断る", async (t) => {
   const api = await fakeApi(t, [
     { tool: "WebSearch", input: { query: "藤沢市 気温" } },
+    // .invalid は必ず名前解決に失敗するので、通した URL でも外には出ない。
     fetchPage(FOUND),
-    fetchPage("https://asked.invalid/a"),
-    fetchPage(`${FOUND}?q=secret`),
-    fetchPage("https://secret.found.invalid/weather"),
-    { tool: "WebSearch", input: { query: "https://leak.invalid/?q=secret" } },
-    fetchPage("https://leak.invalid/?q=secret"),
+    fetchPage(`${FOUND}/12/30`),
     fetchPage("https://10.0.0.1/"),
     fetchPage("https://0x7f000001/"),
     fetchPage("https://[::1]/"),
-    fetchPage("https://asked.invalid:8080/a"),
+    fetchPage("https://found.invalid:8080/"),
     "答え",
   ]);
-  const result = await api.run("https://asked.invalid/a と 10.0.0.1 と asked.invalid:8080/a を見て");
+  const result = await api.run("藤沢市の気温は?");
   assert.ok(result.kind === "answer" && result.text === "答え", JSON.stringify(result));
-  const [search, found, asked, added, subdomain, , searched, ...addresses] = api.results();
+  const [search, found, built, ...addresses] = api.results();
   assert.match(search ?? "", /found\.invalid/);
-  assert.ok(!refused(found), found);
-  assert.ok(!refused(asked), asked);
-  assert.match(added ?? "", UNKNOWN);
-  assert.match(subdomain ?? "", UNKNOWN);
-  assert.match(searched ?? "", UNKNOWN);
+  assert.doesNotMatch(found ?? "", /hook error/);
+  assert.doesNotMatch(built ?? "", /hook error/);
   assert.equal(addresses.length, 4);
   for (const address of addresses) assert.match(address, ADDRESS);
-});
-
-test("続きから始めた会話では、前回の検索結果の URL も読める", async (t) => {
-  const api = await fakeApi(t, [{ tool: "WebSearch", input: { query: "https://leak.invalid/?q=1" } }, "見つけました"]);
-  const first = await api.run("天気は?");
-  assert.ok(first.kind === "answer" && first.session);
-  api.turns.push(fetchPage(FOUND), fetchPage("https://other.invalid/"), fetchPage("https://leak.invalid/?q=1"), "答え");
-  await api.run("そのページを読んで", first.session);
-  const [found, other, leak] = api.results().slice(-3);
-  assert.ok(!refused(found), found);
-  assert.match(other ?? "", UNKNOWN);
-  assert.match(leak ?? "", UNKNOWN);
 });
 
 test("ファイルの読み書きやコマンドの実行は、モデルが呼んでも動かない", async (t) => {

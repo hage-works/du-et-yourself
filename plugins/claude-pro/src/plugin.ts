@@ -51,7 +51,7 @@ function optionsFor(
     model: request.model,
     systemPrompt: web ? `${request.systemPrompt}\n\n${WEB_INSTRUCTIONS}` : request.systemPrompt,
     // 設定ファイルと MCP は無効にする。組み込みのツールは、config.yaml で Bot に持たせたものだけを渡す。
-    ...(web ? webOptions(request.prompt) : { tools: [] }),
+    ...(web ? webOptions() : { tools: [] }),
     settingSources: [],
     strictMcpConfig: true,
     includePartialMessages: true,
