@@ -13,7 +13,7 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `core/` | Runs the bots and talks to Redis. Defines the interfaces for plugins, and knows none of them |
 | `plugins/claude-pro/` | Model plugin: Claude, through the Claude Agent SDK |
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
-| `plugins/password/` | Auth plugin: a single shared password |
+| `plugins/password/` | Auth plugin: a username and password for each user |
 | `orchestrator/` | The program that runs in the cluster. Puts the core and the plugins together |
 | `web/` | Web UI. A static export of Next.js, served by the Orchestrator |
 | `deploy/` | Kubernetes manifests (kustomize) |

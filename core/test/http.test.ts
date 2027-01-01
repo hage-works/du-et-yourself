@@ -160,10 +160,13 @@ test("形の正しくない指示を断る", async (t) => {
   assert.equal((await api(`threads/${randomUUID()}`)).status, 404);
 });
 
-/** Cookie が ok のときだけ通す、試験用の認証。 */
+/** Cookie に書いた名前の人として通す、試験用の認証。 */
 const auth: AuthPlugin = {
   name: "fake",
-  isAuthenticated: async (request) => request.headers.get("cookie") === "ok",
+  authenticate: async (request) => {
+    const id = request.headers.get("cookie");
+    return id === "alice" || id === "bob" ? { id, name: id.toUpperCase() } : null;
+  },
   challenge: () => new Response(null, { status: 303, headers: { location: "/auth/login" } }),
   handle: async (request) => (new URL(request.url).pathname === "/auth/login" ? new Response("login") : null),
 };
@@ -192,9 +195,9 @@ test("ログインしていない人には、生存確認とログインの場�
   assert.equal((await get("/auth/login", { method: "POST", headers: { origin: "https://evil.example" } })).status, 403);
   assert.equal((await get("/auth/login", {}, "http://evil.example:8080")).status, 403);
 
-  const headers = { cookie: "ok" };
+  const headers = { cookie: "alice" };
   assert.equal(await (await get("/", { headers })).text(), "page");
-  assert.equal((await (await get("/api/status", { headers })).json() as any).canLogOut, true);
+  assert.equal((await (await get("/api/status", { headers })).json() as any).user.id, "alice");
 });
 
 test("つないだままの相手がログアウトしたら、変化を流すのをやめる", async (t) => {
@@ -221,4 +224,21 @@ test("Pod の間で共有する値は、期限が来ると消える", async (t) 
   assert.deepEqual([await store.shared.increment("n", 1), await shared.increment("n", 60)], [1, 2]);
   // 期限は、2 回目に延びない。
   await until("期限切れ", async () => (await shared.get("n")) === null, 3000);
+});
+
+test("だれが会話を作り、どの指示を書いたかを残す。会話は全員に見える", async (t) => {
+  const store = await connect(t);
+  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth });
+  const as = async (cookie: string, path: string, input?: unknown) => {
+    const headers = { cookie, "content-type": "application/json" };
+    const response = await handle(new Request(`${ORIGIN}/api/${path}`, input === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(input) }));
+    return await response.json() as any;
+  };
+  const threadId = randomUUID();
+  // 名乗る名前は、送られてきた中身からは取らない。
+  await as("alice", "threads", { threadId, botId: "bot", id: randomUUID(), text: "A", author: { id: "bob", name: "BOB" } });
+  await as("bob", `threads/${threadId}/messages`, { id: randomUUID(), text: "B" });
+  const { messages } = await as("bob", `threads/${threadId}`);
+  assert.deepEqual(messages.map((m: any) => [m.text, m.author.name]), [["A", "ALICE"], ["B", "BOB"]]);
+  assert.deepEqual((await store.get("threads", threadId))?.createdBy, { id: "alice", name: "ALICE" });
 });

@@ -60,8 +60,8 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .status { padding: 12px 18px; border-top: 1px solid var(--line); font-size: 13px; }
 .status div { display: flex; justify-content: space-between; gap: 12px; }
 .status dt { color: var(--quiet); }
-.log-out { display: grid; justify-items: start; gap: 4px; padding: 0 18px 12px; }
-.log-out button, .banner button { padding: 2px 10px; font-size: 13px; }
+.account { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 0 18px 12px; font-size: 13px; }
+.account button, .banner button { padding: 2px 10px; font-size: 13px; }
 .status dd { font-variant-numeric: tabular-nums; }
 
 .new-thread { width: 100%; max-width: 720px; margin: auto; padding: 24px; display: grid; gap: 20px; }

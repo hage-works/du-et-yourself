@@ -37,7 +37,7 @@ test("知らないプラグインと、プラグインの知らない設定は�
 test("認証は、none と明示したときだけ外れる", () => {
   const base = config("claude-pro", { plugin: "none", settings: {} });
   assert.equal(createAuth(base, context), null);
-  assert.equal(createAuth({ ...base, auth: { plugin: "password", settings: {} } }, context)?.name, "password");
+  assert.equal(createAuth({ ...base, auth: { plugin: "password", settings: { users: [{ id: "alice" }] } } }, context)?.name, "password");
   assert.throws(() => createAuth({ ...base, auth: { plugin: "oidc", settings: {} } }, context), ConfigError);
 });
 

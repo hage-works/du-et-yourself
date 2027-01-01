@@ -1,10 +1,15 @@
 /** Redis と本体に残す記録の型。記録は書き換えず、同じ ID に新しい版を足す。 */
 
+/** 画面を使う人。name は表示に使う名前で、記録にはそのときの名前を残す。 */
+export type User = { id: string; name: string };
+
 export type Thread = {
   botId: string;
   title: string;
   createdAt: number;
   updatedAt: number;
+  /** 会話を作った人。認証を使わない設定で作った会話にはない。 */
+  createdBy?: User;
   /** モデルのプラグインが会話を再開するための値。空なら、保存済みのメッセージから作り直す。 */
   resume?: ModelResume;
 };
@@ -15,6 +20,8 @@ export type Message = {
   threadId: string;
   role: "user" | "bot" | "notice";
   text: string;
+  /** 指示を書いた人。認証を使わない設定で書いた指示と、Bot の答えにはない。 */
+  author?: User;
   createdAt: number;
   taskId?: string;
 };

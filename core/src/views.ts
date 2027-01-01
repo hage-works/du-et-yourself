@@ -1,4 +1,4 @@
-import type { Message } from "./records.ts";
+import type { Message, User } from "./records.ts";
 
 /** 画面（web/）と受け渡す形。画面はこれを Redis の写しとして持つ。 */
 
@@ -36,8 +36,8 @@ export type ThreadDetail = { thread: ThreadView; messages: MessageView[] };
 export type BotView = { id: string; name: string };
 
 export type Status = {
-  /** ログアウトできるか。ログインなしで開く設定なら false。 */
-  canLogOut: boolean;
+  /** ログインしている人。認証を使わない設定なら null。 */
+  user: User | null;
   store: string;
   /** 本体にまだ届いていない記録。 */
   backlog: { count: number; oldestAt: number | null };

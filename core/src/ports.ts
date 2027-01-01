@@ -1,4 +1,4 @@
-import type { StoredRecord, Usage } from "./records.ts";
+import type { StoredRecord, Usage, User } from "./records.ts";
 import type { Dict } from "./settings.ts";
 
 /** 差し込み口: 本体（Redis の記録を後から永続化する保存先）。 */
@@ -57,11 +57,11 @@ export type SessionLog = {
   loadSession(key: string): Promise<string[]>;
 };
 
-/** 差し込み口: 認証。画面と /api を開いてよい人かを確かめる。 */
+/** 差し込み口: 認証。画面と /api を開いた人がだれかを確かめる。 */
 export type AuthPlugin = {
   name: string;
-  /** /api と画面のファイルは、これが真のときだけ返す。 */
-  isAuthenticated(request: Request): Promise<boolean>;
+  /** ログインしている人を返す。null なら、/api も画面のファイルも返さない。 */
+  authenticate(request: Request): Promise<User | null>;
   /** ログインしていない人が画面を開いたときの返事。ログインの場所へ移すなど。 */
   challenge(request: Request): Response;
   /**

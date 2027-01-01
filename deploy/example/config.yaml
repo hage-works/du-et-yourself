@@ -29,9 +29,13 @@ store:
   plugin: sheets
   spreadsheetId: REPLACE
 
-# 画面を開く人の確かめ方。password は、環境変数 LOGIN_PASSWORD のパスワードを知っている人だけに開く。
+# 画面を開く人の確かめ方。password は、ユーザー名とパスワードで、だれかを見分ける。会話は全員に見える。
 # none にすると、つながる人はだれでも会話を読み、Bot に指示できる。
 auth:
   plugin: password
   # ログインしてから、次にパスワードを聞くまでの日数
   sessionDays: 30
+  # id はログインに使うユーザー名（英小文字、数字、_）、name は画面に出す名前。
+  # パスワードは、環境変数「LOGIN_PASSWORD_ と、大文字にした id」に置く。下の例なら LOGIN_PASSWORD_ALICE
+  users:
+    - { id: alice, name: Alice }

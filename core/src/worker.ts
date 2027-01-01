@@ -241,16 +241,25 @@ const HISTORY_CHARS = 60_000;
 /** モデルに渡す文章。続きから始められないときは、保存済みの会話を前に付ける。 */
 export function buildPrompt(messages: { id: string; data: Message }[], messageIds: string[], withHistory: boolean): string {
   // messageIds は届いた順。messages は時刻の順で、同じ時刻のものは順番が決まらない。
-  const current = messageIds.flatMap((id) => messages.find((m) => m.id === id)?.data.text ?? []).join("\n\n");
+  // 2 人以上が書いた会話では、だれの指示かをモデルにも伝える。
+  const shared = new Set(messages.flatMap(({ data }) => (data.role === "user" ? [data.author?.id] : []))).size > 1;
+  const nameOf = (data: Message) => (shared && data.author ? data.author.name : null);
+  const current = messageIds.flatMap((id) => {
+    const data = messages.find((m) => m.id === id)?.data;
+    if (!data) return [];
+    const name = nameOf(data);
+    return name === null ? data.text : `${name} からの指示:\n${data.text}`;
+  }).join("\n\n");
   if (!withHistory) return current;
 
-  const history: { from: string; text: string }[] = [];
+  const history: { from: string; name?: string; text: string }[] = [];
   let size = 0;
   for (const { id, data } of messages.toReversed()) {
     if (messageIds.includes(id) || data.role === "notice") continue;
     size += data.text.length;
     if (size > HISTORY_CHARS) break;
-    history.unshift({ from: data.role === "user" ? "user" : "you", text: data.text });
+    const name = nameOf(data);
+    history.unshift({ from: data.role === "user" ? "user" : "you", ...(name !== null && { name }), text: data.text });
   }
   if (history.length === 0) return current;
   return `これまでの会話の記録です（JSON）。\n${JSON.stringify(history)}\n\n次の指示に答えてください。\n\n${current}`;
