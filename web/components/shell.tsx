@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Status, ThreadState } from "@du-et-yourself/core/views";
-import { api } from "../lib/api.ts";
+import { api, reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
 import { connectionStore, startReplica, threads } from "../lib/replica.ts";
 
@@ -31,6 +31,11 @@ function App({ children }: { children: ReactNode }) {
       <main>
         {connection === "lost" && (
           <p className="banner" role="status">Orchestrator とつながっていません。つなぎ直しています。</p>
+        )}
+        {connection === "loggedOut" && (
+          <p className="banner" role="status">
+            ログインの期限が切れました。<button type="button" onClick={() => location.reload()}>ログインし直す</button>
+          </p>
         )}
         {children}
       </main>
@@ -95,28 +100,44 @@ function StatusPanel() {
     };
   }, []);
   if (!status) return null;
-  const { runs, backlog, memoryUse, store } = status;
+  const { runs, backlog, memoryUse, store, canLogOut } = status;
   return (
-    <dl className="status">
-      {runs.map(({ name, used, limit }) => (
-        <div key={name}>
-          <dt>今日の実行（{name}）</dt>
-          <dd>{used} / {limit} 回</dd>
-        </div>
-      ))}
-      {store !== "none" && (
-        <div>
-          <dt>本体へ未反映</dt>
-          <dd>{backlog.count} 件{backlog.oldestAt !== null && `（${ageOf(backlog.oldestAt)}）`}</dd>
-        </div>
-      )}
-      {memoryUse !== null && (
-        <div>
-          <dt>Redis のメモリ</dt>
-          <dd>{Math.round(memoryUse * 100)}%</dd>
-        </div>
-      )}
-    </dl>
+    <>
+      <dl className="status">
+        {runs.map(({ name, used, limit }) => (
+          <div key={name}>
+            <dt>今日の実行（{name}）</dt>
+            <dd>{used} / {limit} 回</dd>
+          </div>
+        ))}
+        {store !== "none" && (
+          <div>
+            <dt>本体へ未反映</dt>
+            <dd>{backlog.count} 件{backlog.oldestAt !== null && `（${ageOf(backlog.oldestAt)}）`}</dd>
+          </div>
+        )}
+        {memoryUse !== null && (
+          <div>
+            <dt>Redis のメモリ</dt>
+            <dd>{Math.round(memoryUse * 100)}%</dd>
+          </div>
+        )}
+      </dl>
+      {canLogOut && <LogOutButton />}
+    </>
+  );
+}
+
+function LogOutButton() {
+  const [error, setError] = useState<string | null>(null);
+  const onClick = () => {
+    api.logOut().then(() => location.assign("/"), (reason) => setError(`ログアウトできませんでした。${reasonOf(reason)}`));
+  };
+  return (
+    <div className="log-out">
+      {error && <span className="error">{error}</span>}
+      <button type="button" onClick={onClick}>ログアウト</button>
+    </div>
   );
 }
 

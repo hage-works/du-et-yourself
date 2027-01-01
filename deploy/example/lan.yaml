@@ -1,0 +1,37 @@
+# 家の LAN に出す見本。port-forward なしで、LAN の端末のブラウザから http://<IP> で開ける。
+# LoadBalancer の Service に IP を割り当てる仕組み（MetalLB など）が要る。REPLACE と書いた所を直す。
+# 通信は暗号化されない。LAN の外へは出さない。
+apiVersion: v1
+kind: Service
+metadata:
+  name: orchestrator-lan
+  annotations:
+    # MetalLB で IP を決め打ちにする書き方。kustomization.yaml の ALLOWED_HOSTS と同じ IP にする。
+    metallb.io/loadBalancerIPs: REPLACE
+spec:
+  type: LoadBalancer
+  # 接続元の IP を変えずに Pod へ渡す。下の NetworkPolicy が、LAN からの接続かを見分けるために要る。
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: orchestrator
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestrator-lan
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock:
+            # LAN の範囲。例: 192.0.2.0/24
+            cidr: REPLACE
+      ports:
+        - port: http

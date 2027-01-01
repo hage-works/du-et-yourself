@@ -164,7 +164,7 @@ test("サービスアカウントの鍵で署名して、アクセストーク�
 
 test("鍵や ID の形が違うときは、始める前に断る。鍵の中身はエラーに載せない", () => {
   const create = (key: string, spreadsheetId: string) =>
-    factory.create({ spreadsheetId }, { env: () => key, sessions: { appendSession: async () => {}, loadSession: async () => [] } });
+    factory.create({ spreadsheetId }, { env: () => key, sessions: { appendSession: async () => {}, loadSession: async () => [] }, shared: { set: async () => {}, get: async () => null, delete: async () => {}, increment: async () => 1 } });
   assert.equal(create(KEY, "book-1").name, "sheets");
   assert.throws(() => create(KEY, "https://docs.google.com/spreadsheets/d/book-1/edit"), /spreadsheetId/);
   for (const broken of ["秘密の中身", KEY.slice(0, 300), JSON.stringify({ type: "authorized_user" })]) {

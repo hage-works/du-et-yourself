@@ -13,8 +13,11 @@ const PING_MS = 15_000;
  * 変化を、起きた順に通し番号を付けて流す（Server-Sent Events）。
  * 通し番号は Redis の列の ID なので、どの Pod につないでも同じ順になる。
  * after に最後に受け取った番号を付けてつなぎ直すと、続きから流す。続きを出せなければ、いまの全体から流し直す。
+ * stillAllowed が偽になったら（ログアウトなど）、つないだままの相手にも流すのをやめる。
  */
-export function changesResponse(store: RedisStore, after: string | null, signal: AbortSignal): Response {
+export function changesResponse(
+  store: RedisStore, after: string | null, signal: AbortSignal, stillAllowed: () => Promise<boolean> = async () => true,
+): Response {
   const encoder = new TextEncoder();
   let position = after !== null && /^\d+-\d+$/.test(after) ? after : null;
   let finish = () => {};
@@ -66,6 +69,7 @@ export function changesResponse(store: RedisStore, after: string | null, signal:
       const ping = setInterval(() => {
         sendPing();
         void wake();
+        stillAllowed().then((allowed) => { if (!allowed) finish(); }, () => finish());
       }, PING_MS);
       finish = () => {
         if (closed) return;

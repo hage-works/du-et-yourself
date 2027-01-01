@@ -27,6 +27,11 @@ export const api = {
   thread: (id: string) => request<ThreadDetail>(`threads/${id}`),
   createThread: (input: { threadId: string; botId: string; id: string; text: string }) => request<ThreadDetail>("threads", input),
   addMessage: (threadId: string, input: { id: string; text: string }) => request<ThreadDetail>(`threads/${threadId}/messages`, input),
+  /** ログインを終える。次に画面を開くと、ログインから始まる。 */
+  logOut: async () => {
+    const response = await fetch("/auth/logout", { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!response.ok) throw new ApiError(response.status, `Orchestrator が ${response.status} を返しました`);
+  },
   stop: (threadId: string) => request<{ thread: ThreadView }>(`threads/${threadId}/stop`, {}),
 };
 

@@ -22,6 +22,7 @@ models:
 bots:
   - { id: secretary, name: 秘書, llm: claude, systemPrompt: 確認用 }
 store: { plugin: none }
+auth: { plugin: password }
 YAML
 chmod -R a+rX "${config}"
 
@@ -33,11 +34,12 @@ docker run --detach --name "${name}" --network "${name}" "${limits[@]}" \
   --env CONFIG_PATH=/etc/du-et-yourself/config.yaml \
   --env REDIS_URL="redis://${name}-redis:6379" \
   --env CLAUDE_CODE_OAUTH_TOKEN=dummy \
+  --env LOGIN_PASSWORD=dummy-password \
   --env TZ=Asia/Tokyo \
   --publish 127.0.0.1::8080 "${image}" >/dev/null
 
 address="$(docker port "${name}" 8080/tcp)"
-get() { curl --silent --show-error --fail --noproxy 127.0.0.1 --header 'Host: localhost:8080' "http://${address}$1"; }
+get() { curl --silent --show-error --fail --noproxy 127.0.0.1 --header 'Host: localhost:8080' --header "Cookie: ${cookie:-}" "${@:2}" "http://${address}$1"; }
 
 for _ in $(seq 30); do
   if get /healthz >/dev/null 2>&1; then break; fi
@@ -52,6 +54,15 @@ echo "起動した"
 test "$(docker exec "${name}" date +%z)" = +0900
 docker logs "${name}" 2>&1 | grep '"timeZone":"Asia/Tokyo"' | grep --quiet '^{"@timestamp":"[^"]*+09:00"'
 echo "TZ で決めたタイムゾーンで動いている"
+
+for path in / /api/status /_next/static/none.js; do
+  status="$(get "${path}" --no-fail --output /dev/null --write-out '%{http_code}')"
+  [[ "${status}" == 303 || "${status}" == 401 ]]
+done
+cookie="$(get /auth/login --data password=dummy-password --output /dev/null --write-out '%header{set-cookie}' | cut -d ';' -f 1)"
+[[ "${cookie}" == dey_session=?* ]]
+get /api/status | grep --quiet '"canLogOut":true'
+echo "ログインするまでは断り、ログインすると開ける"
 
 for path in / /chat/01234567-89ab-7def-8123-456789abcdef; do
   page="$(get "${path}")"

@@ -24,15 +24,20 @@ Orchestrator の Pod 2 つと Redis 1 つを、名前空間 `du-et-yourself` に
    ```
 
 3. Argo CD などで適用する。
-4. 手元から開く。Orchestrator は `localhost:8080` 以外の名前で開かれると断る。
+4. 手元から開き、`LOGIN_PASSWORD` のパスワードでログインする。Orchestrator は、`ALLOWED_HOSTS`（初期値は `localhost:8080`）にない名前で開かれると断る。
 
    ```sh
    kubectl port-forward --namespace du-et-yourself service/orchestrator 8080
    ```
 
+5. port-forward なしで、家の LAN の端末から開けるようにするなら、[`example/lan.yaml`](example/lan.yaml) と、`kustomization.yaml` の `ALLOWED_HOSTS` を有効にする。クラスタの外から届く IP を持つ Service と、LAN からの接続だけを許す NetworkPolicy が増える。IP を割り当てる仕組み（MetalLB など）が要る。
+
+   HTTPS ではないので、LAN の中で通信を盗み見られると、パスワードと会話が漏れうる。ほかで使っていないパスワードにし、インターネットには出さない。
+
 ## 決めていること
 
 - 通信は NetworkPolicy で絞る。Redis には Orchestrator だけがつながる。Orchestrator から出られるのは、Redis、DNS、インターネットの 443 番だけで、家の中の機器には届かない。NetworkPolicy に対応したネットワークプラグイン（Calico など）が要る。
+- 画面と API は、ログインした人にだけ返す。ログインなしで答えるのは、ログインの画面（`/auth/`）と、Kubernetes が生存確認に使う `/healthz` だけ。
 - Redis の記録は PersistentVolume に置く。複製はないので、Redis のあるノードが止まると、戻るまで全体が止まる。
 - タイムゾーンは、ConfigMap `time-zone` の `TZ` だけで決まる。初期値は `UTC`。全コンテナが同じ値を使い、変えると Orchestrator と Redis の Pod が入れ替わる。
 - `config.yaml` を変えると ConfigMap の名前が変わり、Orchestrator の Pod が入れ替わる。答えている途中の Pod は、最長 5 分待ってから止まる。

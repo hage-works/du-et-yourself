@@ -11,12 +11,14 @@ test("見本の config.yaml を読める", () => {
   assert.deepEqual(config.bots.map((bot) => bot.id), ["secretary", "engineer"]);
   assert.deepEqual(config.bots.map((bot) => bot.tools), [["web"], []]);
   assert.equal(config.store.plugin, "sheets");
+  assert.deepEqual(config.auth, { plugin: "password", settings: { sessionDays: 30 } });
 });
 
 for (const [name, from, to] of [
   ["書き間違えた設定", "maxRunsPerDay", "maxRunPerDay"],
   ["ないモデルを指す Bot", "llm: claude", "llm: gemini"],
   ["知らない道具", "tools: [web]", "tools: [shell]"],
+  ["書き忘れた認証", "auth:\n  plugin: password", "#"],
   ["一覧になっていない道具", "tools: [web]", "tools: web"],
 ] as const) {
   test(`${name}は、始める前に断る`, () => {

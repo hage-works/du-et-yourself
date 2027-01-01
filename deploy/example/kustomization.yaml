@@ -8,6 +8,8 @@ resources:
   - ../base
   # 秘密の値。Git には、暗号化した SealedSecret だけを置く。
   # - orchestrator-sealedsecret.yaml
+  # 家の LAN に出すときだけ。下の ALLOWED_HOSTS も一緒に有効にする。
+  # - lan.yaml
 images:
   - name: ghcr.io/hage-works/du-et-yourself
     newTag: REPLACE
@@ -29,3 +31,13 @@ patches:
       - op: add
         path: /spec/volumeClaimTemplates/0/spec/storageClassName
         value: local-path
+  # 家の LAN に出すときだけ。ブラウザで開くときのホスト名を足す（80 番ならポートは書かない）。
+  # - target:
+  #     kind: Deployment
+  #     name: orchestrator
+  #   patch: |-
+  #     - op: add
+  #       path: /spec/template/spec/containers/0/env/-
+  #       value:
+  #         name: ALLOWED_HOSTS
+  #         value: REPLACE,localhost:8080

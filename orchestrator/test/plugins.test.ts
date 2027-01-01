@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { Config } from "@du-et-yourself/core/config";
 import type { PluginContext } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
-import { createBackingStore, createModels } from "../src/plugins.ts";
+import { createAuth, createBackingStore, createModels } from "../src/plugins.ts";
 
 const serviceAccount = JSON.stringify({
   type: "service_account", client_email: "bot@example.iam.gserviceaccount.com", private_key_id: "key1",
@@ -14,10 +14,11 @@ const serviceAccount = JSON.stringify({
 const context: PluginContext = {
   env: (name) => (name === "GOOGLE_SERVICE_ACCOUNT_KEY" ? serviceAccount : name),
   sessions: { appendSession: async () => {}, loadSession: async () => [] },
+  shared: { set: async () => {}, get: async () => null, delete: async () => {}, increment: async () => 1 },
 };
 
 function config(model: string, store: Config["store"]): Config {
-  return { bots: [], models: { main: { plugin: model, model: "m", maxRunsPerDay: 1 } }, store };
+  return { bots: [], models: { main: { plugin: model, model: "m", maxRunsPerDay: 1 } }, store, auth: { plugin: "none", settings: {} } };
 }
 
 test("config.yaml に書いた名前でプラグインを選ぶ", () => {
@@ -31,6 +32,13 @@ test("知らないプラグインと、プラグインの知らない設定は�
   assert.throws(() => createModels(config("gpt", { plugin: "none", settings: {} }), context), ConfigError);
   assert.throws(() => createBackingStore(config("claude-pro", { plugin: "mysql", settings: {} }), context), ConfigError);
   assert.throws(() => createBackingStore(config("claude-pro", { plugin: "sheets", settings: { title: "x" } }), context), ConfigError);
+});
+
+test("認証は、none と明示したときだけ外れる", () => {
+  const base = config("claude-pro", { plugin: "none", settings: {} });
+  assert.equal(createAuth(base, context), null);
+  assert.equal(createAuth({ ...base, auth: { plugin: "password", settings: {} } }, context)?.name, "password");
+  assert.throws(() => createAuth({ ...base, auth: { plugin: "oidc", settings: {} } }, context), ConfigError);
 });
 
 test("モデルのプラグインが対応していない道具を Bot に持たせたら、始める前に断る", () => {

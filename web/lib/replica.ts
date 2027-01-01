@@ -202,7 +202,8 @@ export async function stop(threadId: string): Promise<void> {
 
 // 変化の窓口
 
-export type Connection = "connecting" | "open" | "lost";
+/** loggedOut: ログインの期限が切れた。つなぎ直しても断られるので、ログインし直すのを待つ。 */
+export type Connection = "connecting" | "open" | "lost" | "loggedOut";
 
 let connection: Connection = "connecting";
 const connectionListeners = new Set<() => void>();
@@ -283,7 +284,16 @@ export function startReplica(): () => void {
       // 初めてつないだときは、全体が届くまで待つ。
       if (position !== null) alive();
     });
-    opened.addEventListener("error", () => { if (source === opened) reconnect(); });
+    opened.addEventListener("error", () => {
+      if (source !== opened) return;
+      reconnect();
+      // EventSource は断られた理由を教えないので、ログインが切れたのかを別に確かめる。
+      api.status().catch((error) => {
+        if (!(error instanceof ApiError && error.status === 401) || connection === "open") return;
+        disconnect();
+        setConnection("loggedOut");
+      });
+    });
   };
   // 見えていないタブは接続を閉じ、見えたら続きから受け取る。
   // ブラウザは 1 つの宛先に同時に 6 本までしかつながないので、開きっぱなしのタブで埋めない。

@@ -21,6 +21,7 @@ export function keysFor(prefix: string) {
     /** 画面へ流す変化の列。列の ID が通し番号になる。 */
     changes: `${prefix}changes`,
     session: (sessionId: string) => `${prefix}session:${sessionId}`,
+    shared: (key: string) => `${prefix}shared:${key}`,
     durability: `${prefix}durability`,
     restored: `${prefix}restored`,
     wakeChannel: `${prefix}wake`,

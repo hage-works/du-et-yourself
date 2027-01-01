@@ -3,14 +3,16 @@ import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { Worker } from "../src/worker.ts";
 import { createApp } from "../src/http/app.ts";
+import { changesResponse } from "../src/http/changes.ts";
 import type { RedisStore } from "../src/redis/store.ts";
 import type { Changes, Snapshot } from "../src/views.ts";
+import type { AuthPlugin } from "../src/ports.ts";
 import { answer, cleanup, config, connect, model, say, stateOf, until } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:8080";
 
 function client(store: RedisStore) {
-  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"] });
+  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth: null });
   return async (path: string, input?: unknown, headers: Record<string, string> = {}, origin = ORIGIN) => {
     const response = await handle(new Request(`${origin}/api/${path}`, input === undefined ? { headers } : {
       method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(input),
@@ -61,7 +63,7 @@ type Event = { type: string; id: string; data: Changes & Snapshot };
 
 /** 変化の窓口につなぎ、done が真になるまで受け取る。 */
 async function readChanges(store: RedisStore, after: string | null, done: (events: Event[]) => boolean): Promise<Event[]> {
-  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"] });
+  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth: null });
   const abort = new AbortController();
   const response = await handle(new Request(`${ORIGIN}/api/changes${after ? `?after=${after}` : ""}`, { signal: abort.signal }));
   const events: Event[] = [];
@@ -156,4 +158,67 @@ test("形の正しくない指示を断る", async (t) => {
   assert.equal((await api("threads", { threadId, botId: "bot", id: "1", text: "A" })).status, 400);
   assert.equal((await api("threads", { threadId, botId: "bot", id: randomUUID(), text: " " })).status, 400);
   assert.equal((await api(`threads/${randomUUID()}`)).status, 404);
+});
+
+/** Cookie が ok のときだけ通す、試験用の認証。 */
+const auth: AuthPlugin = {
+  name: "fake",
+  isAuthenticated: async (request) => request.headers.get("cookie") === "ok",
+  challenge: () => new Response(null, { status: 303, headers: { location: "/auth/login" } }),
+  handle: async (request) => (new URL(request.url).pathname === "/auth/login" ? new Response("login") : null),
+};
+
+test("ログインしていない人には、生存確認とログインの場所のほかは何も返さない", async (t) => {
+  const store = await connect(t);
+  const site = () => new Response("page");
+  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth, site });
+  const get = (path: string, init: RequestInit = {}, origin = ORIGIN) => handle(new Request(`${origin}${path}`, init));
+  const thread = await say(store, "A");
+
+  for (const path of ["/api/bots", "/api/status", "/api/changes", `/api/threads/${thread}`, "/api/none"]) {
+    assert.equal((await get(path)).status, 401, path);
+    assert.equal((await get(path, { headers: { cookie: "bad" } })).status, 401, path);
+  }
+  for (const path of ["/api/threads", `/api/threads/${thread}/messages`, `/api/threads/${thread}/stop`, "/"]) {
+    assert.equal((await get(path, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 401, path);
+  }
+  for (const path of ["/", "/chat/x", "/_next/static/a.js", "//api/bots", "/API/bots"]) {
+    assert.equal((await get(path)).headers.get("location"), "/auth/login", path);
+  }
+  assert.equal((await get("/healthz")).status, 200);
+  assert.equal(await (await get("/auth/login")).text(), "login");
+  assert.equal((await get("/auth/none")).status, 404);
+  // ログインの場所も、ほかのサイトや知らない名前からは使わせない。
+  assert.equal((await get("/auth/login", { method: "POST", headers: { origin: "https://evil.example" } })).status, 403);
+  assert.equal((await get("/auth/login", {}, "http://evil.example:8080")).status, 403);
+
+  const headers = { cookie: "ok" };
+  assert.equal(await (await get("/", { headers })).text(), "page");
+  assert.equal((await (await get("/api/status", { headers })).json() as any).canLogOut, true);
+});
+
+test("つないだままの相手がログアウトしたら、変化を流すのをやめる", async (t) => {
+  const store = await connect(t);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let allowed = true;
+  const response = changesResponse(store, null, new AbortController().signal, async () => allowed);
+  const reader = response.body!.getReader();
+  await reader.read();
+  t.mock.timers.tick(15_000);
+  await reader.read();
+  allowed = false;
+  t.mock.timers.tick(15_000);
+  while (!(await reader.read()).done);
+});
+
+test("Pod の間で共有する値は、期限が来ると消える", async (t) => {
+  const store = await connect(t);
+  const { shared } = await connect(t, store.keys.prefix);
+  await store.shared.set("a", "1", 60);
+  assert.equal(await shared.get("a"), "1");
+  await shared.delete("a");
+  assert.equal(await store.shared.get("a"), null);
+  assert.deepEqual([await store.shared.increment("n", 1), await shared.increment("n", 60)], [1, 2]);
+  // 期限は、2 回目に延びない。
+  await until("期限切れ", async () => (await shared.get("n")) === null, 3000);
 });
