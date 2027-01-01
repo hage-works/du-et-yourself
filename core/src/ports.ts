@@ -1,5 +1,6 @@
 import type { StoredRecord, Usage, User } from "./records.ts";
 import type { Dict } from "./settings.ts";
+import type { Quota } from "./views.ts";
 
 /** 差し込み口: 本体（Redis の記録を後から永続化する保存先）。 */
 export type BackingStore = {
@@ -48,6 +49,11 @@ export type ModelPlugin = {
   tools: readonly Tool[];
   /** signal で止められたときは、例外を投げるか failed を返す。 */
   run(request: ModelRequest): Promise<ModelResult>;
+  /**
+   * 契約の枠とクレジットの残り。まだ分からなければ null。枠のない提供元は、この関数を持たない。
+   * 画面が 10 秒ごとに呼ぶので、提供元へは毎回問い合わせず、覚えている値を返す。
+   */
+  quota?(): Promise<Quota | null>;
 };
 
 /** モデルのプラグインが、会話の再開に使う記録を Redis に置く場所。 */

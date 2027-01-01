@@ -4,9 +4,10 @@ import { useLiveQuery } from "@tanstack/react-db";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { Status, ThreadState } from "@du-et-yourself/core/views";
+import type { QuotaView, Status, ThreadState } from "@du-et-yourself/core/views";
 import { api, reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
+import { leftOf, nameOfWindow } from "../lib/quota.ts";
 import { connectionStore, startReplica, threads } from "../lib/replica.ts";
 
 const subscribeNothing = () => () => {};
@@ -25,10 +26,12 @@ function App({ children }: { children: ReactNode }) {
   const connection = useSyncExternalStore(connectionStore.subscribe, connectionStore.get, connectionStore.get);
   const pathname = usePathname();
   useEffect(() => startReplica(), []);
+  const status = useStatus();
   return (
     <div className="app" data-page={pathname === "/" ? "home" : "chat"}>
-      <Sidebar pathname={pathname} />
+      <Sidebar pathname={pathname} status={status} />
       <main>
+        {status && <QuotaStrip quotas={status.quotas} />}
         {connection === "lost" && (
           <p className="banner" role="status">Orchestrator とつながっていません。つなぎ直しています。</p>
         )}
@@ -49,7 +52,7 @@ export const STATE_LABELS: Record<Exclude<ThreadState, "idle">, string> = {
   stopping: "停止しています",
 };
 
-function Sidebar({ pathname }: { pathname: string }) {
+function Sidebar({ pathname, status }: { pathname: string; status: Status | null }) {
   const { data, isReady } = useLiveQuery({
     query: (q) => q.from({ thread: threads }).orderBy(({ thread }) => thread.updatedAt, "desc"),
   });
@@ -78,12 +81,12 @@ function Sidebar({ pathname }: { pathname: string }) {
         ))}
         {isReady && data.length === 0 && <li className="meta empty">会話はまだありません</li>}
       </ul>
-      <StatusPanel />
+      {status && <StatusPanel status={status} />}
     </nav>
   );
 }
 
-function StatusPanel() {
+function useStatus(): Status | null {
   const [status, setStatus] = useState<Status | null>(null);
   useEffect(() => {
     const update = () => {
@@ -99,10 +102,14 @@ function StatusPanel() {
       document.removeEventListener("visibilitychange", update);
     };
   }, []);
-  if (!status) return null;
-  const { runs, backlog, memoryUse, store, user } = status;
+  return status;
+}
+
+function StatusPanel({ status }: { status: Status }) {
+  const { runs, backlog, memoryUse, store, user, quotas } = status;
   return (
     <>
+      {quotas.map((view) => <QuotaPanel key={view.plugin} view={view} />)}
       <dl className="status">
         {runs.map(({ name, used, limit }) => (
           <div key={name}>
@@ -125,6 +132,57 @@ function StatusPanel() {
       </dl>
       {user && <Account name={user.name} />}
     </>
+  );
+}
+
+/** 枠とクレジットの残り。 */
+function QuotaPanel({ view: { plugin, quota } }: { view: QuotaView }) {
+  const now = Date.now();
+  return (
+    <section className="status quota" aria-label={`${plugin} の残り`}>
+      <p className="quota-head">
+        <span>{plugin} の残り</span>
+        <span className="meta">{quota && `${ageOf(quota.asOf).replace("から", "")}の値`}</span>
+      </p>
+      {!quota && <p className="meta">まだ分かりません。次に答えたときに出ます。</p>}
+      {quota?.windows.map((window) => {
+        const left = leftOf(window, now);
+        return (
+          <div key={window.label} className="quota-row">
+            <span>{nameOfWindow(window)}</span>
+            <strong>{left.text}</strong>
+            {left.percent !== null && <meter min={0} max={100} low={20} optimum={100} value={left.percent} aria-label={`${nameOfWindow(window)}の残り`} />}
+            <span className="meta">{left.reset}</span>
+          </div>
+        );
+      })}
+      {quota && (
+        <div className="quota-row">
+          <span>クレジット</span>
+          <span>
+            {quota.credits === null ? "分かりません"
+              : quota.credits.remaining ? `${quota.credits.remaining.amount.toLocaleString("ja-JP")} ${quota.credits.remaining.unit}`
+              : quota.credits.note}
+          </span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** 会話の一覧が隠れる狭い画面で、残りを 1 行で出す。 */
+function QuotaStrip({ quotas }: { quotas: QuotaView[] }) {
+  const now = Date.now();
+  const known = quotas.filter(({ quota }) => quota && quota.windows.length > 0);
+  if (known.length === 0) return null;
+  return (
+    <p className="quota-strip">
+      {known.map(({ plugin, quota }) => (
+        <span key={plugin}>
+          {plugin} の残り: {quota!.windows.map((window) => `${nameOfWindow(window)} ${leftOf(window, now).text}`).join("、")}
+        </span>
+      ))}
+    </p>
   );
 }
 

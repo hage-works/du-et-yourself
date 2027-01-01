@@ -44,4 +44,36 @@ export type Status = {
   /** Redis のメモリの使用率。上限を決めていなければ null。 */
   memoryUse: number | null;
   runs: { name: string; used: number; limit: number }[];
+  quotas: QuotaView[];
 };
+
+/**
+ * 契約の枠とクレジットの残り。人と AI がモデルを選ぶときの材料で、これを見て自動で切り替えることはしない。
+ * 提供元が教えない値は、推測せずに null にする。
+ */
+export type Quota = {
+  /** 枠の数と呼び名は提供元ごとに違うので、プラグインが決める。例: 5 時間、週。 */
+  windows: QuotaWindow[];
+  /** null は、分からない。 */
+  credits: Credits | null;
+  /** この値を提供元から受け取った時刻。ほかのアプリで使った分は、次に受け取るまで入らない。 */
+  asOf: number;
+};
+
+export type QuotaWindow = {
+  label: string;
+  /** 使った割合（0〜100）。 */
+  usedPercent: number | null;
+  /** 枠が戻る時刻。過ぎていたら、usedPercent は古い。 */
+  resetsAt: number | null;
+};
+
+export type Credits = {
+  /** 残高。金額や数を取れないときは null。 */
+  remaining: { amount: number; unit: string } | null;
+  /** 画面に出す説明。例: 使えます、残っていません。 */
+  note: string;
+};
+
+/** 同じプラグインのモデルは同じ契約を使うので、プラグインごとに 1 つ。models は config.yaml の名前。 */
+export type QuotaView = { plugin: string; models: string[]; quota: Quota | null };
