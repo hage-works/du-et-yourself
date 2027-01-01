@@ -21,12 +21,21 @@ test.after(() => Promise.all(stores.map((store) => store.close())));
 const usage = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
 const success = { type: "result", subtype: "success", is_error: false, result: "答え", session_id: "s1", total_cost_usd: 0.5, usage };
 
+function memory() {
+  const values = new Map<string, string>();
+  return {
+    get: async (key: string) => values.get(key) ?? null,
+    set: async (key: string, value: string): Promise<void> => void values.set(key, value),
+  };
+}
+
 /** Claude Code の代わりに、決めたメッセージを返す。 */
-async function run(messages: object[], request: { resume?: { sessionId: string; costUsd: number }; end?: Error; tools?: Tool[] } = {}) {
+async function run(messages: object[], request: { resume?: { sessionId: string; costUsd: number }; end?: Error; tools?: Tool[]; shared?: ReturnType<typeof memory> } = {}) {
   let options: Options | undefined;
   const seen: string[] = [];
   const plugin = claudePro({
     oauthToken: "token",
+    shared: request.shared ?? memory(),
     sessions: new InMemorySessionStore(),
     start: async function* (params) {
       options = params.options;
@@ -38,7 +47,7 @@ async function run(messages: object[], request: { resume?: { sessionId: string; 
     threadId: "t", model: "m", systemPrompt: "s", prompt: "p", tools: request.tools ?? [], signal: new AbortController().signal,
     onText: (text) => seen.push(text), ...(request.resume && { resume: request.resume }),
   });
-  return { result, options: options!, seen };
+  return { result, options: options!, seen, quota: await plugin.quota!() };
 }
 
 test("途中経過を流し、答えと使用量を返す", async () => {
@@ -110,4 +119,37 @@ test("道具を使う前と後の文章を、改行で分けて流す", async ()
   const tool = event({ type: "content_block_start", content_block: { type: "tool_use", name: "WebSearch" } });
   const { seen } = await run([...write("調べます。"), tool, ...write("晴れです。"), success], { tools: ["web"] });
   assert.equal(seen.join(""), "調べます。\n\n晴れです。");
+});
+
+const limitEvent = (rate_limit_info: object) => ({ type: "rate_limit_event", rate_limit_info });
+
+test("返事に付いてきた枠の残りを覚える", async () => {
+  const shared = memory();
+  const { quota } = await run([limitEvent({
+    status: "allowed", rateLimitType: "five_hour", resetsAt: 1_800_000_000, overageStatus: "rejected", overageDisabledReason: "out_of_credits",
+    unifiedWindows: {
+      five_hour: { utilization: 0.37, resetsAt: 1_800_000_000, status: "allowed" },
+      seven_day: { utilization: 0.62, resetsAt: 1_800_400_000, status: "allowed" },
+    },
+  }), success], { shared });
+  assert.deepEqual(quota?.windows, [
+    { label: "5 時間", usedPercent: 37, resetsAt: 1_800_000_000_000 },
+    { label: "週", usedPercent: 62, resetsAt: 1_800_400_000_000 },
+  ]);
+  assert.deepEqual(quota?.credits, { remaining: null, note: "残っていません" });
+  // 枠の知らせがない返事では、前の値を消さない。
+  assert.deepEqual((await run([success], { shared })).quota, quota);
+});
+
+test("届かない値は、推測で埋めない", async () => {
+  assert.equal((await run([success])).quota, null);
+  const { quota } = await run([limitEvent({ status: "allowed", rateLimitType: "seven_day", unifiedWindows: "?" }), success]);
+  assert.deepEqual(quota?.windows, [{ label: "週", usedPercent: null, resetsAt: null }]);
+  assert.equal(quota?.credits, null);
+});
+
+test("枠の残りを置けなくても、答えは返す", async () => {
+  const shared = { ...memory(), set: async () => { throw new Error("Redis につながりません"); } };
+  const { result } = await run([limitEvent({ status: "allowed", rateLimitType: "five_hour", utilization: 0.1 }), success], { shared });
+  assert.equal(result.kind, "answer");
 });

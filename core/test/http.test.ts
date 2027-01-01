@@ -5,8 +5,8 @@ import { Worker } from "../src/worker.ts";
 import { createApp } from "../src/http/app.ts";
 import { changesResponse } from "../src/http/changes.ts";
 import type { RedisStore } from "../src/redis/store.ts";
-import type { Changes, Snapshot } from "../src/views.ts";
-import type { AuthPlugin } from "../src/ports.ts";
+import type { Changes, Snapshot, Status } from "../src/views.ts";
+import type { AuthPlugin, ModelPlugin } from "../src/ports.ts";
 import { answer, cleanup, config, connect, model, say, stateOf, until } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:8080";
@@ -241,4 +241,22 @@ test("だれが会話を作り、どの指示を書いたかを残す。会話�
   const { messages } = await as("bob", `threads/${threadId}`);
   assert.deepEqual(messages.map((m: any) => [m.text, m.author.name]), [["A", "ALICE"], ["B", "BOB"]]);
   assert.deepEqual((await store.get("threads", threadId))?.createdBy, { id: "alice", name: "ALICE" });
+});
+
+test("枠の残りをプラグインごとに返し、1 つが失敗してもほかは返す", async (t) => {
+  const store = await connect(t);
+  const quota = { windows: [{ label: "週", usedPercent: 62, resetsAt: null }], credits: null, asOf: 1 };
+  const plugin = (name: string, read?: () => Promise<typeof quota>): ModelPlugin => ({
+    name, tools: [], run: async () => answer(""), ...(read && { quota: read }),
+  });
+  const shared = plugin("a", async () => quota);
+  const plugins = new Map([
+    ["opus", shared], ["haiku", shared], ["broken", plugin("b", async () => { throw new Error("読めません"); })], ["local", plugin("c")],
+  ]);
+  const handle = createApp({ store, config, allowedHosts: ["localhost:8080"], auth: null, plugins });
+  const { quotas } = await (await handle(new Request("http://localhost:8080/api/status"))).json() as Status;
+  assert.deepEqual(quotas, [
+    { plugin: "a", models: ["opus", "haiku"], quota },
+    { plugin: "b", models: ["broken"], quota: null },
+  ]);
 });

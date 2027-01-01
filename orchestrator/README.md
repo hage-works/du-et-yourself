@@ -30,6 +30,25 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - 画面のファイルも Orchestrator が配信します。`/chat/会話ID` は、どの会話でも同じ `chat.html` を返し、ID はブラウザが URL から読みます。
 - モデル、本体、認証は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
 
+## 枠とクレジットの残り
+
+画面に、モデルの提供元ごとの残りをいつも出します。`GET /api/status` の `quotas` でも読めます。人と AI がモデルを選ぶときの材料で、残りを見て自動で切り替えることはしません。
+
+`claude-pro` で分かることは、次のとおりです。
+
+| 値 | 取れるか |
+| --- | --- |
+| 5 時間の枠と、週の枠の残り | 取れる。モデルが答えるたびに新しくなる |
+| クレジットを使えるか | 取れる |
+| クレジットの残高 | 取れない |
+
+- Claude の契約には、1 日ごとの枠がない。短いほうの枠は 5 時間で戻る。
+- 値は、最後に答えたときのもの。その後にほかのアプリで使った分は、次に答えるまで入らない。
+- 残りだけを聞く方法は使わない。`claude setup-token` のトークンには、そのための権限がない。
+- 残りが入る欄（`unifiedWindows`）は、Claude Agent SDK の型に書かれていない。SDK を上げて残りが出なくなったら、ここを疑う。
+
+ほかの提供元は、プラグインに `quota()` を足すと同じ場所に出ます。OpenAI は Codex の app-server の `account/rateLimits/read`、Google は Antigravity CLI の `agy usage --json` で取れる見込みです（どちらも未実装で、試していません）。
+
 ## Bot に持たせる道具
 
 `config.yaml` の `bots[].tools` に書いた道具だけを使えます。書かなければ会話だけをします。モデルのプラグインが対応していない道具を書くと、始める前に断ります。

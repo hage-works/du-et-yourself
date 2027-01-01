@@ -1,6 +1,7 @@
 import { getLogger } from "@logtape/logtape";
 import type { Config } from "../config.ts";
-import type { AuthPlugin } from "../ports.ts";
+import type { AuthPlugin, ModelPlugin } from "../ports.ts";
+import { readQuotas } from "../quotas.ts";
 import { ID_PATTERN, newId } from "../id.ts";
 import type { Message, NewRecord, Thread, User } from "../records.ts";
 import { today } from "../time.ts";
@@ -20,6 +21,8 @@ export type AppOptions = {
   auth: AuthPlugin | null;
   /** Redis のメモリがこの割合を超えたら、新しい指示を断る。 */
   maxMemoryUse?: number;
+  /** 枠の残りを聞くモデルのプラグイン。設定の models の名前から引く。 */
+  plugins?: ReadonlyMap<string, ModelPlugin>;
   /** 書き出した画面。なければ /api だけを出す。 */
   site?: Site;
 };
@@ -42,7 +45,7 @@ const SECURITY_HEADERS = {
 };
 
 /** 標準の Request を受けて Response を返す。実行環境の HTTP サーバーには依存しない。 */
-export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.9, site }: AppOptions) {
+export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.9, plugins = new Map(), site }: AppOptions) {
   return async function handle(request: Request): Promise<Response> {
     try {
       const response = await route(request);
@@ -118,7 +121,7 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
 
   async function status(user: User | null): Promise<Status> {
     const day = today();
-    const [backlog, memoryUse, runs] = await Promise.all([
+    const [backlog, memoryUse, runs, quotas] = await Promise.all([
       store.backlog(),
       store.memoryUse(),
       Promise.all(
@@ -126,8 +129,9 @@ export function createApp({ store, config, allowedHosts, auth, maxMemoryUse = 0.
           name, used: await store.runsOn(day, name), limit: model.maxRunsPerDay,
         })),
       ),
+      readQuotas(plugins),
     ]);
-    return { user, store: config.store.plugin, backlog, memoryUse, runs };
+    return { user, store: config.store.plugin, backlog, memoryUse, runs, quotas };
   }
 
   async function showThread(thread: ThreadView): Promise<ThreadDetail> {

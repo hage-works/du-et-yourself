@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { query, type Options, type SDKMessage, type SessionStore } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "node:crypto";
 import { getLogger } from "@logtape/logtape";
-import type { ModelPlugin, ModelRequest, ModelResult } from "@du-et-yourself/core/ports";
+import type { ModelPlugin, ModelRequest, ModelResult, SharedState } from "@du-et-yourself/core/ports";
 import type { Usage } from "@du-et-yourself/core/records";
+import type { Quota } from "@du-et-yourself/core/views";
+import { quotaFrom, toMillis } from "./quota.ts";
 import { WEB_INSTRUCTIONS, webOptions } from "./web.ts";
 
 const log = getLogger(["du-et-yourself", "plugin", "claude-pro"]);
@@ -14,12 +16,14 @@ export type ClaudeOptions = {
   /** claude setup-token で作ったトークン。 */
   oauthToken: string;
   sessions: SessionStore;
+  /** 最後に届いた枠の残りを置く。どの Pod が答えても、同じ残りを見せる。 */
+  shared: Pick<SharedState, "get" | "set">;
   /** テストで差し替える。 */
   start?: (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
 };
 
 /** Claude Pro の利用枠で、Claude Agent SDK から Claude を呼ぶ。 */
-export function claudePro({ oauthToken, sessions, start = query }: ClaudeOptions): ModelPlugin {
+export function claudePro({ oauthToken, sessions, shared, start = query }: ClaudeOptions): ModelPlugin {
   return {
     name: "claude-pro",
     tools: ["web"],
@@ -34,13 +38,27 @@ export function claudePro({ oauthToken, sessions, start = query }: ClaudeOptions
       try {
         request.signal.throwIfAborted();
         const messages = start({ prompt: request.prompt, options: optionsFor(request, oauthToken, sessions, home, cwd, abort) });
-        return await collect(messages, request);
+        return await collect(messages, request, (quota) => saveQuota(shared, quota));
       } finally {
         request.signal.removeEventListener("abort", onAbort);
         await rm(home, { recursive: true, force: true });
       }
     },
+    async quota() {
+      const saved = await shared.get(QUOTA_KEY);
+      return saved === null ? null : (JSON.parse(saved) as Quota);
+    },
   };
+}
+
+const QUOTA_KEY = "claude-pro:quota";
+/** 週の枠が戻るまでより長く置く。 */
+const QUOTA_TTL_SECONDS = 8 * 24 * 60 * 60;
+
+/** 残りは画面のためだけのもの。置けなくても、答えは続ける。 */
+async function saveQuota(shared: ClaudeOptions["shared"], quota: Quota): Promise<void> {
+  await shared.set(QUOTA_KEY, JSON.stringify(quota), QUOTA_TTL_SECONDS)
+    .catch((error) => log.warn("枠の残りを置けませんでした", { error }));
 }
 
 function optionsFor(
@@ -72,7 +90,9 @@ function optionsFor(
   };
 }
 
-async function collect(messages: AsyncIterable<SDKMessage>, request: ModelRequest): Promise<ModelResult> {
+async function collect(
+  messages: AsyncIterable<SDKMessage>, request: ModelRequest, onQuota: (quota: Quota) => Promise<void>,
+): Promise<ModelResult> {
   let limited: { resetsAt?: number } | undefined;
   let mirrorFailed = false;
   let wrote = false;
@@ -89,10 +109,11 @@ async function collect(messages: AsyncIterable<SDKMessage>, request: ModelReques
           wrote = true;
           request.onText(event.delta.text);
         }
-      } else if (message.type === "rate_limit_event" && message.rate_limit_info.status === "rejected") {
-        const { resetsAt } = message.rate_limit_info;
-        // 型に単位の説明がないので、秒でもミリ秒でも読めるようにする。
-        limited = resetsAt === undefined ? {} : { resetsAt: resetsAt < 1e12 ? resetsAt * 1000 : resetsAt };
+      } else if (message.type === "rate_limit_event") {
+        const { status, resetsAt } = message.rate_limit_info;
+        if (status === "rejected") limited = resetsAt === undefined ? {} : { resetsAt: toMillis(resetsAt) };
+        const quota = quotaFrom(message.rate_limit_info, Date.now());
+        if (quota) await onQuota(quota);
       } else if (message.type === "system" && message.subtype === "mirror_error") {
         mirrorFailed = true;
         log.warn("セッションの写しが欠けました。次は保存済みの会話から作り直します");

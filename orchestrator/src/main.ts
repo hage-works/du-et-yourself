@@ -48,13 +48,15 @@ if (backing) {
   const restored = await restoreIfEmpty(store, backing);
   if (restored > 0) log.info("本体から記録を読み戻しました", { records: restored });
 }
-const worker = new Worker(store, config, createModels(config, context));
+const plugins = createModels(config, context);
+const worker = new Worker(store, config, plugins);
 const flusher = backing && new Flusher(store, backing);
 const siteDirectory = process.env.SITE_DIR;
 const handle = createApp({
   store,
   config,
   auth,
+  plugins,
   ...(siteDirectory && { site: await loadSite(siteDirectory) }),
   allowedHosts: env("ALLOWED_HOSTS", `localhost:${port},127.0.0.1:${port}`).split(","),
 });

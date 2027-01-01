@@ -13,7 +13,7 @@ type Body = { tools?: { name: string; type?: string }[]; messages: { role: strin
 const FOUND = "https://found.invalid/weather";
 
 /** Claude API の代わり。会話には決めた順に答え、検索には FOUND を返す。ツールの結果を集める。 */
-async function fakeApi(t: TestContext, turns: Turn[]) {
+async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, string> = {}) {
   const results = new Map<string, string>();
   let calls = 0;
   const server = createServer(async (request, response) => {
@@ -31,7 +31,7 @@ async function fakeApi(t: TestContext, turns: Turn[]) {
           { type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: [{ type: "web_search_result", title: "天気", url: FOUND, encrypted_content: "x", page_age: null }] },
         ]
       : [typeof turn === "string" ? { type: "text", text: turn } : { type: "tool_use", id: `toolu_${++calls}`, name: turn.tool, input: turn.input }];
-    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.writeHead(200, { "content-type": "text/event-stream", ...headers });
     const send = (event: { type: string }) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     const usage = { input_tokens: 1, output_tokens: 1 };
     send({ type: "message_start", message: { id: `msg_${Math.random()}`, type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage } } as never);
@@ -51,8 +51,10 @@ async function fakeApi(t: TestContext, turns: Turn[]) {
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   // 本物の Claude Code を動かし、API の向き先だけを替える。
+  const shared = new Map<string, string>();
   const plugin = claudePro({
     oauthToken: "token",
+    shared: { get: async (key) => shared.get(key) ?? null, set: async (key, value) => void shared.set(key, value) },
     sessions: new InMemorySessionStore(),
     start: ({ prompt, options }) => query({ prompt, options: { ...options, env: { ...options.env, ANTHROPIC_BASE_URL: url } } }),
   });
@@ -60,7 +62,7 @@ async function fakeApi(t: TestContext, turns: Turn[]) {
     threadId: "t", model: "claude-opus-5-6", systemPrompt: "s", prompt, tools: ["web"],
     signal: new AbortController().signal, onText: () => {},
   });
-  return { run, results: () => [...results.values()] };
+  return { run, quota: () => plugin.quota!(), results: () => [...results.values()] };
 }
 
 const fetchPage = (url: string): Turn => ({ tool: "WebFetch", input: { url, prompt: "要約" } });
@@ -93,4 +95,26 @@ test("ファイルの読み書きやコマンドの実行は、モデルが呼�
   await api.run("x");
   assert.equal(api.results().length, 2);
   for (const result of api.results()) assert.match(result, /No such tool|not available|not enabled/i);
+});
+
+// 残りの欄は SDK の型にないので、SDK を上げて届かなくなったら、ここで気づく。
+test("本物の Claude Code から、API のヘッダーにある枠の残りを受け取る", async (t) => {
+  const fiveHour = Math.floor(Date.now() / 1000) + 3600;
+  const week = fiveHour + 86_400;
+  const api = await fakeApi(t, ["答え"], {
+    "anthropic-ratelimit-unified-status": "allowed",
+    "anthropic-ratelimit-unified-reset": String(fiveHour),
+    "anthropic-ratelimit-unified-representative-claim": "five_hour",
+    "anthropic-ratelimit-unified-5h-status": "allowed",
+    "anthropic-ratelimit-unified-5h-utilization": "0.37",
+    "anthropic-ratelimit-unified-5h-reset": String(fiveHour),
+    "anthropic-ratelimit-unified-7d-status": "allowed",
+    "anthropic-ratelimit-unified-7d-utilization": "0.62",
+    "anthropic-ratelimit-unified-7d-reset": String(week),
+  });
+  assert.equal((await api.run("やあ")).kind, "answer");
+  assert.deepEqual((await api.quota())?.windows, [
+    { label: "5 時間", usedPercent: 37, resetsAt: fiveHour * 1000 },
+    { label: "週", usedPercent: 62, resetsAt: week * 1000 },
+  ]);
 });
