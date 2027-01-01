@@ -12,11 +12,17 @@ export type BackingStore = {
   load(): AsyncIterable<StoredRecord>;
 };
 
+/** Bot に持たせられる道具。web は、Web の検索とページの読み取り。 */
+export const TOOLS = ["web"] as const;
+export type Tool = (typeof TOOLS)[number];
+
 export type ModelRequest = {
   threadId: string;
   model: string;
   systemPrompt: string;
   prompt: string;
+  /** この Bot に使わせてよい道具。ここにないものは使わせない。 */
+  tools: readonly Tool[];
   /** 前回の続きから始めるときの値。なければ新しく始める。 */
   resume?: { sessionId: string; costUsd: number };
   signal: AbortSignal;
@@ -38,6 +44,8 @@ export type ModelResult =
 /** 差し込み口: モデル。 */
 export type ModelPlugin = {
   name: string;
+  /** このプラグインが使わせられる道具。 */
+  tools: readonly Tool[];
   /** signal で止められたときは、例外を投げるか failed を返す。 */
   run(request: ModelRequest): Promise<ModelResult>;
 };

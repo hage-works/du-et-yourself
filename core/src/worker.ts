@@ -163,6 +163,7 @@ export class Worker {
         model: model.model,
         systemPrompt: bot.systemPrompt,
         prompt: buildPrompt(messages, claim.messageIds, resume === undefined),
+        tools: bot.tools,
         ...(resume && { resume }),
         signal: abort.signal,
         onText: (chunk) => text.push(chunk),

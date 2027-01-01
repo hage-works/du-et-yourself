@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { getLogger } from "@logtape/logtape";
 import type { ModelPlugin, ModelRequest, ModelResult } from "@du-et-yourself/core/ports";
 import type { Usage } from "@du-et-yourself/core/records";
+import { WEB_INSTRUCTIONS, webOptions } from "./web.ts";
 
 const log = getLogger(["du-et-yourself", "plugin", "claude-pro"]);
 
@@ -21,6 +22,7 @@ export type ClaudeOptions = {
 export function claudePro({ oauthToken, sessions, start = query }: ClaudeOptions): ModelPlugin {
   return {
     name: "claude-pro",
+    tools: ["web"],
     async run(request) {
       const home = await mkdtemp(join(tmpdir(), "dey-claude-"));
       // セッションは作業フォルダーの名前で引かれるので、どの Pod でも同じ場所にする。
@@ -44,11 +46,12 @@ export function claudePro({ oauthToken, sessions, start = query }: ClaudeOptions
 function optionsFor(
   request: ModelRequest, oauthToken: string, sessions: SessionStore, home: string, cwd: string, abort: AbortController,
 ): Options {
+  const web = request.tools.includes("web");
   return {
     model: request.model,
-    systemPrompt: request.systemPrompt,
-    // 組み込みのツール、設定ファイル、MCP をすべて無効にする。段階 1 の Bot は会話だけをする。
-    tools: [],
+    systemPrompt: web ? `${request.systemPrompt}\n\n${WEB_INSTRUCTIONS}` : request.systemPrompt,
+    // 設定ファイルと MCP は無効にする。組み込みのツールは、config.yaml で Bot に持たせたものだけを渡す。
+    ...(web ? webOptions(request.prompt) : { tools: [] }),
     settingSources: [],
     strictMcpConfig: true,
     includePartialMessages: true,
@@ -72,12 +75,20 @@ function optionsFor(
 async function collect(messages: AsyncIterable<SDKMessage>, request: ModelRequest): Promise<ModelResult> {
   let limited: { resetsAt?: number } | undefined;
   let mirrorFailed = false;
+  let wrote = false;
   let result: Extract<SDKMessage, { type: "result" }> | undefined;
   try {
     for await (const message of messages) {
       if (message.type === "stream_event" && message.parent_tool_use_id === null) {
         const { event } = message;
-        if (event.type === "content_block_delta" && event.delta.type === "text_delta") request.onText(event.delta.text);
+        if (event.type === "content_block_start") {
+          // 道具を使う前と後の文章が、画面でつながって見えないようにする。
+          if (wrote && event.content_block.type === "text") request.onText("\n\n");
+          if (event.content_block.type === "tool_use") log.info("道具を使います", { tool: event.content_block.name });
+        } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+          wrote = true;
+          request.onText(event.delta.text);
+        }
       } else if (message.type === "rate_limit_event" && message.rate_limit_info.status === "rejected") {
         const { resetsAt } = message.rate_limit_info;
         // 型に単位の説明がないので、秒でもミリ秒でも読めるようにする。
