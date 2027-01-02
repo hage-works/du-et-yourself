@@ -5,7 +5,7 @@ import { llamaServer } from "./plugin.ts";
 const factory: ModelPluginFactory = {
   name: "llama-server",
   create(settings, { env, sessions, shared, file }) {
-    known(settings, ["url", "unreachable", "contextTokens"], "llama-server");
+    known(settings, ["url", "unreachable", "contextTokens", "instructions"], "llama-server");
     const url = URL.parse(text(settings.url, "llama-server の url"));
     if (!url || !/^https?:$/.test(url.protocol)) throw new ConfigError("llama-server の url に、http か https の URL を書いてください");
     const { contextTokens } = settings;
@@ -20,6 +20,7 @@ const factory: ModelPluginFactory = {
       file,
       ...(contextTokens !== undefined && { contextTokens: contextTokens as number }),
       ...(settings.unreachable !== undefined && { unreachable: text(settings.unreachable, "llama-server の unreachable") }),
+      ...(settings.instructions !== undefined && { instructions: text(settings.instructions, "llama-server の instructions") }),
     });
   },
 };

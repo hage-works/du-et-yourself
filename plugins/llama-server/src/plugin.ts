@@ -23,6 +23,8 @@ export type LlamaServerOptions = {
   contextTokens?: number;
   /** つながらないときに見せる文。眠っている機械の起こし方など。 */
   unreachable?: string;
+  /** どの Bot が使うときも足す指示。このモデルの癖を抑えるためのもの。 */
+  instructions?: string;
   /** テストで縮める。 */
   timing?: Partial<Timing>;
 };
@@ -54,7 +56,7 @@ const UNREACHABLE = "LLM のサーバーにつながりません。機械が眠�
 const REFUSED = "機械は起きていますが、LLM のサーバーが動いていません。起きた直後なら、少し待ってください。";
 
 /** llama.cpp の llama-server を呼ぶ。眠る機械の上で動いていることがあるので、つながらないことを失敗と区別して返す。 */
-export function llamaServer({ url, apiKey, sessions, shared, file, contextTokens = CONTEXT_TOKENS, unreachable = UNREACHABLE, timing }: LlamaServerOptions): ModelPlugin {
+export function llamaServer({ url, apiKey, sessions, shared, file, contextTokens = CONTEXT_TOKENS, unreachable = UNREACHABLE, instructions, timing }: LlamaServerOptions): ModelPlugin {
   const { connectMs, loadPollMs, loadMs, watchMs } = { ...TIMING, ...timing };
 
   /** /health は鍵なしで答え、降ろしてあるモデルを載せ直さない。 */
@@ -102,7 +104,8 @@ export function llamaServer({ url, apiKey, sessions, shared, file, contextTokens
       const state = await health();
       return typeof state === "string" ? { ready: true } : { ready: false, reason: state.reason };
     },
-    async run(request) {
+    async run(asked) {
+      const request = instructions === undefined ? asked : { ...asked, systemPrompt: `${asked.systemPrompt}\n\n${instructions}` };
       const reason = await waitUntilReady(request.signal);
       if (reason !== null) return { kind: "unavailable", reason };
 

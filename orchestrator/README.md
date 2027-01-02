@@ -194,7 +194,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | プラグイン | 中身 |
 | --- | --- |
 | `claude-pro` | Claude Pro の利用枠で Claude を呼ぶ |
-| `llama-server` | llama.cpp の llama-server を呼ぶ。`url` に場所、`unreachable` に、つながらないときに見せる文（眠っている機械の起こし方など）、`contextTokens` に、一度に読める長さ（初期値 65536）を書く。`web` には対応していない |
+| `llama-server` | llama.cpp の llama-server を呼ぶ。`url` に場所、`unreachable` に、つながらないときに見せる文（眠っている機械の起こし方など）、`contextTokens` に、一度に読める長さ（初期値 65536）、`instructions` に、どの Bot が使うときも足す指示（答えに混ざる中国語を抑えるなど、モデルの癖に合わせるもの）を書く。`web` には対応していない |
 
 ## 枠とクレジットの残り
 
