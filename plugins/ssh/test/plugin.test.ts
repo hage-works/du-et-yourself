@@ -24,7 +24,7 @@ after(() => stop());
 
 function call(name: string, input: object, threadId = "t1", signal = new AbortController().signal, plugin = desk, more: Partial<ToolContext> = {}): Promise<ToolOutput> {
   const tool = plugin.tools.find((candidate) => candidate.name === name)!;
-  return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {}, files: async () => [], share: async () => null, ...more });
+  return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {}, files: async () => [], share: async () => null, look: () => "", ...more });
 }
 
 test("会話ごとの作業フォルダーでコマンドを動かし、終了コードと出力を返す", async () => {
@@ -72,7 +72,6 @@ test("ファイルを書き、読み、一部を直す", async () => {
   const missing = await call("read_file", { path: "ない" });
   assert.ok(!missing.ok && /No such file/.test(missing.text), missing.text);
   await call("shell", { command: "head -c 100 /dev/zero > zero" });
-  assert.match((await call("read_file", { path: "zero" })).text, /文字のファイルではありません/);
   assert.match((await call("read_file", { path: "." })).text, /zero/);
 });
 
@@ -101,6 +100,23 @@ test("作業環境のファイルを、中身を変えずに答えに付ける",
   assert.deepEqual(await give({ path: "out/図 1.png", name: "断る" }), { ok: false, text: "いっぱいです。" });
   assert.match((await give({ path: "out" })).text, /ファイルがありません/);
   assert.equal(shared.length, 2);
+});
+
+test("文字ではないファイルと PDF を読むと、中身を変えずにモデルに見せる。見せられなければ、理由を返す", async () => {
+  const looked: [string, Buffer][] = [];
+  const look = (name: string, bytes: Uint8Array) => {
+    looked.push([name, Buffer.from(bytes)]);
+    return name === "zero" ? "文字として読めないファイルです。" : { id: "f1", name, kind: "image" as const, type: "image/png", data: "AA==" };
+  };
+  const read = (path: string) => call("read_file", { path }, "t5", undefined, desk, { look });
+  await call("shell", { command: "mkdir -p out && { printf '\\x89PNG\\r\\n\\x1a\\n\\0'; head -c 400000 /dev/urandom; } > 'out/図 1.png'; printf '%%PDF-1.7\\n本文' > a.pdf; head -c 100 /dev/zero > zero; printf '%%PDF は文字' > note.txt" }, "t5");
+  const shown = await read("out/図 1.png");
+  assert.deepEqual([shown.ok, shown.text, shown.files?.map(({ name }) => name)], [true, "out/図 1.png を、この後に見せます。", ["図 1.png"]]);
+  assert.deepEqual(looked[0]![1], await readFile(join(folder, "work/t5/out/図 1.png")));
+  assert.equal((await read("a.pdf")).files?.[0]?.name, "a.pdf");
+  assert.deepEqual(await read("zero"), { ok: false, text: "文字として読めないファイルです。" });
+  assert.match((await read("note.txt")).text, /%PDF は文字/);
+  assert.equal(looked.length, 3);
 });
 
 test("違うサーバーと、眠っている相手にはつながず、理由を返す", async () => {

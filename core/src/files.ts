@@ -27,6 +27,8 @@ export const MAX_FILES = 10;
 /** モデルに見せる画像の大きさ。Claude は 1 枚 10 MB（base64）、21 枚からは一辺 3,000 px まで。 */
 const MAX_IMAGE_BYTES = 5 * MB;
 const MAX_IMAGE_EDGE = 3_000;
+/** 1 回の要求は、base64 にした後で 32 MB まで。 */
+const MAX_PDF_BYTES = 20 * MB;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NAME_CHARS = 100;
 const DEFAULT_LINES = 400;
@@ -115,12 +117,7 @@ export class Files {
     const found = await this.read(id, true);
     if (!found) return null;
     const { file: { name, kind }, type, bytes } = found;
-    if (kind !== "image" && kind !== "pdf") return null;
-    if (kind === "image") {
-      const { width, height } = inspect(bytes);
-      if (bytes.length > MAX_IMAGE_BYTES || width === 0 || Math.max(width, height) > MAX_IMAGE_EDGE) return null;
-    }
-    return { id, name, kind, type, data: bytes.toString("base64") };
+    return modelFile(id, name, kind, type, bytes);
   }
 
   async remove(id: string, file: StoredFile): Promise<void> {
@@ -151,6 +148,32 @@ export class Files {
     }
     if (total > this.limits.maxTotalBytes) throw new FileError(507, `ファイルの置き場所（${sizeText(this.limits.maxTotalBytes)}）がいっぱいです。要らないファイルを消してください`);
   }
+}
+
+/** そのままモデルに見せられる形と大きさなら、見せる形にする。 */
+function modelFile(id: string, name: string, kind: FileKind, type: string, bytes: Uint8Array): ModelFile | null {
+  if (kind !== "image" && kind !== "pdf") return null;
+  if (kind === "pdf" && bytes.length > MAX_PDF_BYTES) return null;
+  if (kind === "image") {
+    const { width, height } = inspect(bytes);
+    if (bytes.length > MAX_IMAGE_BYTES || width === 0 || Math.max(width, height) > MAX_IMAGE_EDGE) return null;
+  }
+  return { id, name, kind, type, data: Buffer.from(bytes).toString("base64") };
+}
+
+/** モデルにそのまま見せられない理由。 */
+function whyNot(kind: FileKind, reads: readonly FileKind[]): string {
+  if (kind !== "image" && kind !== "pdf") return "文字として読めないファイルです。";
+  return reads.includes(kind) ? `大きすぎて、そのままでは見られません（画像は ${sizeText(MAX_IMAGE_BYTES)} と長い辺 ${MAX_IMAGE_EDGE} px、PDF は ${sizeText(MAX_PDF_BYTES)} まで）。` : `いま答えているモデルは、${KIND_LABELS[kind]}を見られません。`;
+}
+
+/**
+ * 会話に付いていないファイルを、モデルに見せる形にする。見せられなければ、その理由。
+ * どこにも置かないので、続きの会話からは消える。元のファイルを読み直せば、また見られる。
+ */
+export function look(name: string, bytes: Uint8Array, reads: readonly FileKind[]): ModelFile | string {
+  const { kind, type } = inspect(bytes);
+  return (reads.includes(kind) ? modelFile(newId(), name, kind, type, bytes) : null) ?? whyNot(kind, reads);
 }
 
 const refOf = (id: string, { name, kind, size }: StoredFile): FileRef => ({ id, name, kind, size });
@@ -309,8 +332,7 @@ function readTool(attachments: Attachments, reads: readonly FileKind[], placed: 
       }
       const [visible] = await attachments.visible([file], reads);
       if (visible) return { ok: true, text: `${name} を、この後に見せます。`, files: [visible] };
-      const why = !["image", "pdf"].includes(file.kind) ? "文字として読めないファイルです。" : reads.includes(file.kind) ? "大きすぎて、そのままでは見られません。" : `いま答えているモデルは、${KIND_LABELS[file.kind]}を見られません。`;
-      return { ok: false, text: `${why}${elsewhere}` };
+      return { ok: false, text: `${whyNot(file.kind, reads)}${elsewhere}` };
     },
   });
 }

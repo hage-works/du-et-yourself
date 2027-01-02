@@ -26,7 +26,7 @@ async function serve(t: TestContext, replies: Record<string, Reply>) {
   const plugin = github({ token: "secret", repositories: ["octo/app"], api: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
   const watched: unknown[][] = [];
   const tool = (name: string) => plugin.tools.find((candidate) => candidate.name === name)!;
-  const call = (name: string, input: object) => tool(name).run(tool(name).input.parse(input) as never, { threadId: "t", signal: new AbortController().signal, instructions: async () => [], watch: async (...given) => { watched.push(given); }, files: async () => [], share: async () => null });
+  const call = (name: string, input: object) => tool(name).run(tool(name).input.parse(input) as never, { threadId: "t", signal: new AbortController().signal, instructions: async () => [], watch: async (...given) => { watched.push(given); }, files: async () => [], share: async () => null, look: () => "" });
   const look = (cursor?: string) => plugin.watch!({ subject: "octo/app#7", startedAt: STARTED, signal: new AbortController().signal, ...(cursor !== undefined && { cursor }) });
   return { seen, tool, call, watched, look };
 }

@@ -45,7 +45,7 @@ async function start(t: TestContext, over: Partial<PlacesOptions> = {}) {
     });
     const call = (name: string, input: object, threadId = ALICE, signal = new AbortController().signal): Promise<ToolOutput> => {
       const tool = plugin.tools.find((candidate) => candidate.name === name)!;
-      return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {}, files: async () => [], share: async () => null });
+      return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {}, files: async () => [], share: async () => null, look: () => "" });
     };
     const sh = async (command: string, threadId = ALICE) => (await call("shell", { command }, threadId)).text.replace(/^終了コード: 0\n?/, "");
     return { places, plugin, call, sh };

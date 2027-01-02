@@ -8,7 +8,7 @@ export function contentOf(text: string, files: readonly ModelFile[] = []): Conte
   if (files.length === 0) return text;
   return [
     ...files.flatMap(({ name, kind, type, data }) => [
-      { type: "text" as const, text: `会話に付いたファイル「${name}」:` },
+      { type: "text" as const, text: `ファイル「${name}」:` },
       kind === "pdf"
         ? { type: "document" as const, source: { type: "base64" as const, media_type: "application/pdf" as const, data } }
         : { type: "image" as const, source: { type: "base64" as const, media_type: type as "image/png", data } },

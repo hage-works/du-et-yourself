@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getLogger } from "@logtape/logtape";
 import { toJSONSchema } from "zod";
-import type { Availability, ModelPlugin, ModelRequest, ModelResult, PluginContext, SessionLog, ToolOutput, ToolSpec } from "@du-et-yourself/core/ports";
+import type { Availability, ModelFile, ModelPlugin, ModelRequest, ModelResult, PluginContext, SessionLog, ToolOutput, ToolSpec } from "@du-et-yourself/core/ports";
 import type { FileKind, Usage } from "@du-et-yourself/core/records";
 import { chat, type ChatMessage, type ToolCall } from "./chat.ts";
 import { contentOf, withImages } from "./images.ts";
@@ -126,8 +126,15 @@ export function llamaServer({ url, apiKey, sessions, shared, file, contextTokens
         if (request.resume && saved.length === 0) return { kind: "forgotten" };
         const added: ChatMessage[] = [{ role: "user", content: contentOf(request.prompt, request.files) }];
         const vision = (await reads()).includes("image");
+        // 道具が見せるものには、ID から読み直せないものもある。
+        const seen = new Map<string, ModelFile>();
+        const callTool: ModelRequest["callTool"] = async (name, input) => {
+          const output = await request.callTool(name, input);
+          for (const shown of output.files ?? []) seen.set(shown.id, shown);
+          return output;
+        };
         const result = await converse(
-          { url, apiKey, request, expand: (messages) => withImages(messages, vision ? file : async () => null), signal: AbortSignal.any([request.signal, gone.signal]), contextTokens },
+          { url, apiKey, request: { ...request, callTool }, expand: (messages) => withImages(messages, vision ? async (id) => seen.get(id) ?? file(id) : async () => null), signal: AbortSignal.any([request.signal, gone.signal]), contextTokens },
           saved.map((json) => JSON.parse(json) as ChatMessage), added,
         );
         if (result.kind !== "answer") return result;

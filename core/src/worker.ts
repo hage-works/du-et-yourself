@@ -330,7 +330,7 @@ export class Worker {
     const steps = await this.store.listSteps(claim.threadId);
     const interrupted = closeInterrupted(steps, claim.taskId);
     if (interrupted.length > 0) await this.store.writeAs(claim, interrupted);
-    const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, pick: { llm, model, ...(effort && { effort }) }, signal, attachments, own });
+    const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, pick: { llm, model, ...(effort && { effort }) }, signal, attachments, reads, own });
     const request = (from: Thread["resume"]): ModelRequest => ({
       threadId: claim.threadId,
       model,

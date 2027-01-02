@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { Attachments, DEFAULT_FILE_LIMITS, FileError, Files, fileTools } from "../src/files.ts";
+import { Attachments, DEFAULT_FILE_LIMITS, FileError, Files, fileTools, look } from "../src/files.ts";
 import { createApp } from "../src/http/app.ts";
 import { inspect, textOf } from "../src/inspect.ts";
 import { ModelCatalog } from "../src/models.ts";
@@ -176,6 +176,16 @@ test("同じ名前には番号を付ける。付いていないファイルの�
   assert.match((await read([], other.name)).text, /付いていません/);
   await files.remove(notes.id, (await store.get("files", notes.id))!);
   assert.match((await read([], "a.txt")).text, /もうありません/);
+});
+
+test("会話に付いていない画像も、見られるモデルに見せる。大きすぎるものと、見られないモデルには、理由を返す", () => {
+  const shown = look("図.png", png(), ["image"]);
+  assert.ok(typeof shown !== "string");
+  assert.deepEqual([shown.name, shown.kind, shown.type, shown.data], ["図.png", "image", "image/png", png().toString("base64")]);
+  assert.match(look("図.png", png(), []) as string, /画像を見られません/);
+  assert.match(look("図.png", png(4_000), ["image"]) as string, /大きすぎて.*5 MB と長い辺 3000 px、PDF は 20 MB まで/);
+  assert.match(look("a.pdf", Buffer.from("%PDF-1.7\n"), ["image"]) as string, /PDFを見られません/);
+  assert.match(look("x.bin", Buffer.alloc(50), ["image", "pdf"]) as string, /文字として読めない/);
 });
 
 test("見られるモデルには画像をそのまま見せ、見られないモデルには、見えていないと分かる形で伝える。答えに付けたファイルは、会話に残る", async (t) => {

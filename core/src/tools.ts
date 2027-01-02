@@ -3,9 +3,9 @@ import type { BotConfig, Config } from "./config.ts";
 import { idFrom, newId } from "./id.ts";
 import { MEMORY_TOOLS, personOf } from "./memory.ts";
 import { SCHEDULE_TOOLS } from "./schedules.ts";
-import { FILE_TOOLS, type Attachments } from "./files.ts";
+import { FILE_TOOLS, look, type Attachments } from "./files.ts";
 import type { Approval, PluginTool, Tool, ToolOutput, ToolPlugin, ToolSpec } from "./ports.ts";
-import type { ModelPick, NewRecord, StepState, TaskStep } from "./records.ts";
+import type { FileKind, ModelPick, NewRecord, StepState, TaskStep } from "./records.ts";
 import { LostLeaseError, type Claim, type RedisStore } from "./redis/store.ts";
 import { ConfigError } from "./settings.ts";
 
@@ -140,6 +140,8 @@ export type ToolRunOptions = {
   pick: ModelPick;
   signal: AbortSignal;
   attachments: Attachments;
+  /** 答えているモデルが、文字のほかに読めるもの。 */
+  reads?: readonly FileKind[];
   /** この会話だけが使える道具。許可は尋ねない。 */
   own?: readonly PluginTool[];
 };
@@ -176,7 +178,7 @@ export class ToolRun {
   }
 
   private async handle(name: string, raw: unknown): Promise<ToolOutput> {
-    const { store, claim, bot, toolbox, pick, signal, attachments, own = [] } = this.options;
+    const { store, claim, bot, toolbox, pick, signal, attachments, reads = [], own = [] } = this.options;
     signal.throwIfAborted();
     if (this.closed !== null) {
       if (++this.ignored >= MAX_IGNORED) this.giveUp.abort();
@@ -204,7 +206,7 @@ export class ToolRun {
     const value = parsed.data as never;
     if (approval === "run") {
       await store.writeAs(claim, [{ table: "task_steps", id, data: step }]);
-      return execute(store, claim, id, step, { tool, toolset }, value, attachments, signal);
+      return execute(store, claim, id, step, { tool, toolset }, value, attachments, signal, { reads });
     }
 
     const refusal = tool.refuse?.(value) ?? null;
@@ -243,7 +245,8 @@ async function withdrawWaiting(store: RedisStore, threadId: string): Promise<New
 
 /** 道具を動かし、結果を記録して、モデルに渡す長さにして返す。 */
 async function execute(
-  store: RedisStore, claim: Claim, id: string, step: TaskStep, { tool, toolset }: Pick<BotTool, "tool" | "toolset">, input: never, attachments: Attachments, signal: AbortSignal, approved = false,
+  store: RedisStore, claim: Claim, id: string, step: TaskStep, { tool, toolset }: Pick<BotTool, "tool" | "toolset">, input: never, attachments: Attachments, signal: AbortSignal,
+  { approved = false, reads = [] }: { approved?: boolean; reads?: readonly FileKind[] } = {},
 ): Promise<ToolOutput> {
   log.info("道具を使います", { tool: tool.name, stepId: id });
   let output: ToolOutput;
@@ -251,7 +254,7 @@ async function execute(
   try {
     output = await tool.run(input, { threadId: claim.threadId, signal, instructions: () => instructionsIn(store, claim.threadId),
       watch: (subject, title, on = true) => setWatch(store, claim, toolset, subject, title, on),
-      files: attachments.list, share: attachments.share,
+      files: attachments.list, share: attachments.share, look: (name, bytes) => look(name, bytes, reads),
     });
     state = output.ok ? "done" : "failed";
   } catch (error) {
@@ -308,7 +311,7 @@ export async function carryOut(
       const started: TaskStep = { ...step, state: "running" };
       await store.writeAs(claim, [{ table: "task_steps", id, data: started }]);
       await store.confirmDurable();
-      await execute(store, claim, id, started, found, parsed.data as never, attachments, signal, true);
+      await execute(store, claim, id, started, found, parsed.data as never, attachments, signal, { approved: true });
     }
   } else if (view?.state === "running") {
     const { id, approval: _approval, ...step } = view;

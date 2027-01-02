@@ -5,7 +5,7 @@ const MARK = "dey-file:";
 
 /**
  * セッションの記録に、見せたファイルの中身を残さない。代わりに、どのファイルかの印を書き、読み戻すときに中身を入れ直す。
- * 会話に付いたファイルを消せば、続きの会話からも消える。
+ * 会話に付いたファイルを消せば、続きの会話からも消える。どこにも置いていないもの（作業環境のファイル）は、続きの会話には残らない。
  */
 export class FileMarks implements SessionStore {
   private readonly store: SessionStore;
@@ -47,7 +47,7 @@ export class FileMarks implements SessionStore {
     const { type, source } = value as { type?: unknown; source?: { data?: unknown } };
     if ((type === "image" || type === "document") && typeof source?.data === "string" && source.data.startsWith(MARK)) {
       const file = await this.file(source.data.slice(MARK.length));
-      if (!file) return { type: "text", text: "（ここに付いていたファイルは、消されたか、置いておく期限が過ぎたので、もうありません）" };
+      if (!file) return { type: "text", text: "（ここで見せたファイルは、もうありません。作業環境のファイルなら、読み直せば見られます）" };
       this.know([file]);
       return { ...value, source: { ...source, data: file.data } };
     }

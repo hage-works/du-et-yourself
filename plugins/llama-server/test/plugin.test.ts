@@ -262,10 +262,10 @@ test("画像を読めるように起動した相手にだけ、画像を渡す�
     shared: { get: async (key) => remembered.get(key) ?? null, set: async (key, value) => void remembered.set(key, value) },
   });
   assert.deepEqual(await plugin.reads!(), ["image"]);
-  const first = await plugin.run(request({ functions, files: [images.get("一")!], callTool: async () => ({ ok: true, text: "見せます", files: [images.get("二")!] }) }));
+  const first = await plugin.run(request({ functions, files: [images.get("一")!], callTool: async () => ({ ok: true, text: "見せます", files: [images.get("二")!, { ...images.get("二")!, id: "作業", data: "data-作業" }] }) }));
   assert.ok(first.kind === "answer" && first.session);
   const urls = (messages: any[]) => messages.flatMap(({ content }) => (Array.isArray(content) ? content : [])).flatMap(({ image_url }) => image_url?.url ?? []);
-  assert.deepEqual(bodies.map(urls), [["data:image/png;base64,data-一"], ["data:image/png;base64,data-一", "data:image/png;base64,data-二"]]);
+  assert.deepEqual(bodies.map(urls), [["data:image/png;base64,data-一"], ["data:image/png;base64,data-一", "data:image/png;base64,data-二", "data:image/png;base64,data-作業"]]);
   assert.deepEqual(bodies[1].slice(-2).map(({ role }: any) => role), ["tool", "user"]);
   const kept = (await logs.loadSession(`llama-server:${first.session.sessionId}`)).join("");
   assert.ok(kept.includes("dey-file:一") && !kept.includes("data-"));
@@ -273,7 +273,8 @@ test("画像を読めるように起動した相手にだけ、画像を渡す�
   images.delete("一");
   await plugin.run(request({ functions, resume: first.session }));
   assert.deepEqual(urls(bodies[2]), ["data:image/png;base64,data-二"]);
-  assert.match(JSON.stringify(bodies[2]), /いまは見られません/);
+  // 会話に付いていないもの（作業環境のファイル）も、続きの会話には残らない。
+  assert.equal(JSON.stringify(bodies[2]).match(/いまは見られません/g)?.length, 2);
 
   // 眠っている間は、最後に確かめた値を使う。
   vision = null;
