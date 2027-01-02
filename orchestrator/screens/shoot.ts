@@ -65,6 +65,9 @@ try {
         await chrome.open(origin + path, ready);
         if (then) await chrome.evaluate(then);
         await new Promise((resolve) => setTimeout(resolve, 300));
+        // 画像はだれでも見られる場所に置く。作り物でない住所が写るなら、撮らずに止める。
+        const real = /\b\d{1,3}(\.\d{1,3}){3}\b|[\w.-]+@[\w-]+\.\w+|https?:\/\/(?!github\.com\/octo\/)\S+/.exec(await chrome.evaluate("document.body.innerText"));
+        if (real) throw new Error(`${name} に、作り物でない住所が写ります: ${real[0]}`);
         await writeFile(join(folder, `${size}-${name}${scheme === "dark" ? "-dark" : ""}.png`), await chrome.capture());
         for (const fault of await chrome.evaluate(`(${faults})()`) as string[]) problems.push(`${size} ${scheme} ${name}: ${fault}`);
       }
