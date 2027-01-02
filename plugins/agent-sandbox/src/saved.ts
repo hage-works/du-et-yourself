@@ -22,8 +22,9 @@ while IFS= read -r git; do
   git for-each-ref --format='%(refname) %(objectname) %(upstream)' refs/heads > "$d/heads"
   git symbolic-ref -q HEAD > "$d/head" || git rev-parse HEAD > "$d/head"
   # いまのファイルの姿を、だれの枝でもないコミット 1 つにする。元の index は変えない。
+  # 時刻も写す（-p）。写した index が新しくなると、同じ秒に同じ大きさで書き換えたファイルを、git が見落とす。
   index=$box/index
-  cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
+  cp -p "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
   GIT_INDEX_FILE=$index g add -A
   tree=$(GIT_INDEX_FILE=$index g write-tree)
   parent=$(git rev-parse -q --verify HEAD || true)

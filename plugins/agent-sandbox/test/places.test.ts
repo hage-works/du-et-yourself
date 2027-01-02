@@ -105,6 +105,17 @@ test("push していないコミットと変更、枝、今いる枝を、別の
   assert.equal(values.has(`sandbox:saved:${ALICE}`), false);
 });
 
+test("clone した直後に、同じ大きさで書き換えた変更も写す", async (t) => {
+  const { sh, places, wipe, cluster } = await start(t);
+  // git は、大きさと秒までの時刻が前と同じファイルを、index がファイルより新しければ、読まずに「変わっていない」とする。
+  await sh(`set -e; while [ "$(date +%N | sed 's/^0*//')" -gt 300000000 ]; do :; done
+    git init -qb main app && cd app && echo 1 > a && git add a && git commit -qm 初め && echo 2 > a && touch -r .git/index a; sleep 1.1`);
+  await places.settle(ALICE);
+  cluster.claims.clear();
+  wipe();
+  assert.equal(await sh("cat app/a"), "2");
+});
+
 test("変更が大きすぎて写せない作業場は、返さずに利用者へ伝える", async (t) => {
   const { sh, places, cluster } = await start(t, { maxSavedBytes: 100_000 });
   await sh("git init -q app && head -c 300000 /dev/urandom > app/big");
