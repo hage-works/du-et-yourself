@@ -14,6 +14,8 @@ export type BotConfig = {
   toolsets: string[];
   /** 1 つの指示で、toolsets の道具を使える回数。 */
   maxSteps: number;
+  /** 区画の名前。なければ共通。区画の中で話したことは、ほかの区画と共通の Bot には見せない。 */
+  area?: string;
 };
 
 export type ToolsetConfig = {
@@ -62,6 +64,15 @@ export type Config = {
   auth: PluginChoice;
 };
 
+/**
+ * reader の Bot のモデルに、source の Bot の会話の中身を見せてよいか。
+ * 共通の Bot の会話はどの Bot も読める。区画の中の会話は、同じ区画の Bot だけが読める。設定から消えた Bot の会話は、区画が分からないので見せない。
+ */
+export function mayRead(config: Config, reader: BotConfig, source: string): boolean {
+  const bot = config.bots.find(({ id }) => id === source);
+  return bot !== undefined && (bot.area === undefined || bot.area === reader.area);
+}
+
 /** 直して、確かめて、送るまでの作業が終わる回数。 */
 const DEFAULT_MAX_STEPS = 80;
 
@@ -96,7 +107,7 @@ export function parseConfig(source: string): Config {
   const bots = root.bots.map((raw, index): BotConfig => {
     const path = `bots[${index}]`;
     const bot = dict(raw, path);
-    known(bot, ["id", "name", "llm", "systemPrompt", "tools", "maxSteps"], path);
+    known(bot, ["id", "name", "llm", "systemPrompt", "tools", "maxSteps", "area"], path);
     const llm = text(bot.llm, `${path}.llm`);
     if (!Object.hasOwn(models, llm)) throw new ConfigError(`${path}.llm の ${llm} が models にありません`);
     return {
@@ -106,6 +117,7 @@ export function parseConfig(source: string): Config {
       systemPrompt: text(bot.systemPrompt, `${path}.systemPrompt`),
       ...parseTools(bot.tools, Object.keys(tools), `${path}.tools`),
       maxSteps: bot.maxSteps === undefined ? DEFAULT_MAX_STEPS : positive(bot.maxSteps, `${path}.maxSteps`),
+      ...(bot.area !== undefined && { area: text(bot.area, `${path}.area`) }),
     };
   });
   if (new Set(bots.map((bot) => bot.id)).size !== bots.length) {

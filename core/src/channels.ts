@@ -1,5 +1,5 @@
 import { enum as choice, boolean, int, object, string } from "zod";
-import type { Config } from "./config.ts";
+import { mayRead, type BotConfig, type Config } from "./config.ts";
 import { newId } from "./id.ts";
 import { defineTool, type PluginTool, type ToolOutput } from "./ports.ts";
 import type { Channel, Message, NewRecord, Report, ReportKind, Thread, User } from "./records.ts";
@@ -58,6 +58,7 @@ export type ChannelRun = {
   store: RedisStore;
   claim: Claim;
   config: Config;
+  bot: BotConfig;
   context: ChannelContext;
   messages: { id: string; data: Message }[];
   reporting: Reporting;
@@ -84,7 +85,7 @@ function reportTool(reporting: Reporting): PluginTool {
   });
 }
 
-function leadTools({ store, claim, config, context: { id: channelId, channel }, messages }: ChannelRun): PluginTool[] {
+function leadTools({ store, claim, config, bot, context: { id: channelId, channel }, messages }: ChannelRun): PluginTool[] {
   const models = Object.keys(config.models);
   const earlier = int().min(0).max(10).optional().describe("今回の発言だけでは分からないとき、その前の利用者の発言をいくつ渡すか。書かなければ 0");
   const note = string().max(2_000).optional().describe("スレッドに伝えること。利用者の発言の書き写しは要らない");
@@ -124,6 +125,7 @@ function leadTools({ store, claim, config, context: { id: channelId, channel }, 
       approval: "run",
       async run({ title, note, earlier = 0, model, callMe = false }) {
         const open = (await store.channelThreads(channelId, 200)).filter(({ state }) => state !== "idle").length;
+        if (!mayRead(config, config.bots.find(({ id }) => id === channel.workBotId) ?? bot, bot.id)) return refused("スレッドで作業する Bot は別の区画なので、この会話の言葉を渡せません。");
         if (open >= MAX_OPEN) return refused(`進んでいるか待っているスレッドが ${open} 個あるので、これ以上は起こせません。`);
         const threadId = newId();
         const now = Date.now();
@@ -143,6 +145,7 @@ function leadTools({ store, claim, config, context: { id: channelId, channel }, 
       async run({ thread, note, earlier = 0 }) {
         const found = await find(thread);
         if (typeof found === "string") return refused(found);
+        if (!mayRead(config, config.bots.find(({ id }) => id === found.data.botId) ?? bot, bot.id)) return refused(`スレッド「${found.data.title}」は別の区画なので、この会話の言葉を渡せません。`);
         await store.writeAs(claim, handOver(found.id, earlier, note));
         return { ok: true, text: `スレッド「${found.data.title}」に渡しました。` };
       },
@@ -167,6 +170,7 @@ function leadTools({ store, claim, config, context: { id: channelId, channel }, 
       async run({ thread, messages = 6 }) {
         const found = await find(thread);
         if (typeof found === "string") return refused(found);
+        if (!mayRead(config, bot, found.data.botId)) return refused(`スレッド「${found.data.title}」は別の区画の作業なので、中身を読めません。利用者には見えています。`);
         const rows = (await store.listMessages(found.id)).slice(-messages);
         const each = Math.floor(READ_CHARS / Math.max(1, rows.length));
         return { ok: true, text: rows.map(({ data }) => `${SPEAKERS[data.role]}:\n${data.text.slice(0, each)}`).join("\n\n") };
@@ -207,6 +211,19 @@ export function reportRecord({ channel }: ChannelContext, threadId: string, thre
     table: "messages", id: newId(at), deliver: thread.callLead ? "inbox" : "notes",
     data: { threadId: channel.leadThreadId, role: "report", text: summary, createdAt: at, report: { threadId, title: thread.title, kind } },
   };
+}
+
+/** 別の区画のスレッドの報告から、まとめを外す。終わったことだけを、モデルに伝える。 */
+export async function hideOtherAreas(
+  store: RedisStore, config: Config, bot: BotConfig, messages: { id: string; data: Message }[],
+): Promise<{ id: string; data: Message }[]> {
+  return Promise.all(messages.map(async (message) => {
+    const { report } = message.data;
+    if (!report || !config.bots.some(({ area }) => area !== undefined)) return message;
+    const thread = await store.get("threads", report.threadId);
+    if (thread && mayRead(config, bot, thread.botId)) return message;
+    return { ...message, data: { ...message.data, text: "（別の区画の作業なので、中身はあなたには渡していません。利用者には見えています）" } };
+  }));
 }
 
 /** 新しいチャンネルと、その司令役の会話。 */

@@ -33,20 +33,20 @@ const desk: ToolPlugin = {
 type Run = (request: ModelRequest) => Promise<ModelResult>;
 
 /** 司令役と作業役を、別々の関数で動かす。 */
-async function start(t: TestContext, store: RedisStore, lead: Run, work: Run, options: Partial<WorkerOptions> = {}) {
+async function start(t: TestContext, store: RedisStore, lead: Run, work: Run, { config: used = config, ...options }: Partial<WorkerOptions> & { config?: Config } = {}) {
   const requests = { lead: [] as ModelRequest[], work: [] as ModelRequest[] };
-  const worker = new Worker(store, config, model((request) => {
+  const worker = new Worker(store, used, model((request) => {
     const role = request.systemPrompt.startsWith("司令役") ? "lead" : "work";
     requests[role].push(request);
     return (role === "lead" ? lead : work)(request);
-  }), { pollMs: 20, ...options }, undefined, new Toolbox(config, new Map([["desk", desk]])));
+  }), { pollMs: 20, ...options }, undefined, new Toolbox(used, new Map([["desk", desk]])));
   await worker.start();
   cleanup(t, () => worker.drain());
   return requests;
 }
 
-function client(store: RedisStore) {
-  const handle = createApp({ store, config, models: new ModelCatalog(store, config, new Map()), allowedHosts: ["localhost"], auth: null });
+function client(store: RedisStore, used = config) {
+  const handle = createApp({ store, config: used, models: new ModelCatalog(store, used, new Map()), allowedHosts: ["localhost"], auth: null });
   return async (path: string, input?: unknown) => {
     const response = await handle(new Request(`http://localhost/api/${path}`, input === undefined ? {} : {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
@@ -55,8 +55,8 @@ function client(store: RedisStore) {
   };
 }
 
-async function open(store: RedisStore, topic = "") {
-  const api = client(store);
+async function open(store: RedisStore, topic = "", used = config) {
+  const api = client(store, used);
   const { body: channel } = await api("channels", { id: randomUUID(), leadThreadId: randomUUID(), name: "家", topic });
   const say = (text: string, thread = channel.leadThreadId) => api(`threads/${thread}/messages`, { id: randomUUID(), text });
   const log = async (thread = channel.leadThreadId) => (await store.listMessages(thread)).map(({ data }) => `${data.role}:${data.text}`);
@@ -291,4 +291,44 @@ test("本体から読み戻した後も、スレッドは作業の列に並ぶ",
   await client(after)(`threads/${threadId}/messages`, { id: randomUUID(), text: "続けて" });
   assert.equal(await after.claim(randomUUID(), 1000, false), null);
   assert.equal((await after.claim(randomUUID(), 1000))?.queue, "work");
+});
+
+test("区画の中のスレッドの中身は、画面には出て、共通の司令役のモデルには渡らない", async (t) => {
+  const store = await connect(t);
+  const secret = { ...config, bots: config.bots.map((bot) => (bot.id === "worker" ? { ...bot, area: "家" } : bot)) };
+  const { say, log, quiet } = await open(store, "", secret);
+  const requests = await start(t, store,
+    async ({ prompt, callTool }) => {
+      if (prompt.includes("読んで")) return answer((await callTool("read_thread", { thread: /（(.{6})）の報告/.exec(prompt)![1]! })).text);
+      await callTool("start_thread", { title: "棚" });
+      return answer("任せました");
+    },
+    async ({ callTool }) => {
+      await callTool("report", { kind: "done", summary: "暗号は 1234 です。" });
+      return answer("くわしくは 1234");
+    }, { config: secret });
+  await say("棚を見て");
+  await until("報告", async () => (await log()).includes("report:暗号は 1234 です。"));
+  await quiet();
+  await say("中身を読んで");
+  await quiet();
+  assert.match(requests.lead[1]!.prompt, /「棚」[^]*（終わった）: （別の区画の作業なので/);
+  assert.match((await log()).at(-1)!, /別の区画の作業なので、中身を読めません/);
+  assert.doesNotMatch(JSON.stringify(requests.lead), /1234/);
+});
+
+test("区画の中の司令役は、外の Bot にスレッドを任せられない", async (t) => {
+  const store = await connect(t);
+  const secret = { ...config, bots: config.bots.map((bot) => (bot.id === "lead" ? { ...bot, area: "家" } : bot)) };
+  const refused = await client(store, secret)("channels", { id: randomUUID(), leadThreadId: randomUUID(), name: "家", topic: "" });
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.error, /別の区画の「作業役」には渡せません/);
+
+  // 設定を変える前に作ったチャンネルでも、渡さない。
+  const { say, log, threads, quiet } = await open(store);
+  await start(t, store, async ({ callTool }) => answer((await callTool("start_thread", { title: "外へ" })).text), async () => answer("した"), { config: secret });
+  await say("外に出して");
+  await quiet();
+  assert.match((await log()).at(-1)!, /別の区画なので/);
+  assert.deepEqual(await threads(), []);
 });

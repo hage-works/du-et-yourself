@@ -3,7 +3,7 @@ import { getLogger, withContext } from "@logtape/logtape";
 import type { RedisStore, Claim } from "./redis/store.ts";
 import { LostLeaseError } from "./redis/store.ts";
 import { CHOOSER_SYSTEM_PROMPT, chooserPrompt, parseDecision } from "./choice.ts";
-import { channelGuide, channelTools, contextOf, reportFrom, reportRecord, REPORT_LABELS, type ChannelContext, type Reporting } from "./channels.ts";
+import { channelGuide, channelTools, contextOf, hideOtherAreas, reportFrom, reportRecord, REPORT_LABELS, type ChannelContext, type Reporting } from "./channels.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { newId } from "./id.ts";
 import { ModelCatalog } from "./models.ts";
@@ -155,7 +155,8 @@ export class Worker {
     try {
       // 取ってから受け付け開始までの間に押された「停止」を拾う。
       if ((await this.store.renew(claim, this.options.leaseMs)) === "stop") lease.abort.abort("stop");
-      const messages = await this.hearDecisions(claim, bot, await this.store.listMessages(claim.threadId), lease.abort.signal);
+      const stored = await hideOtherAreas(this.store, this.config, bot, await this.store.listMessages(claim.threadId));
+      const messages = await this.hearDecisions(claim, bot, stored, lease.abort.signal);
       const answeredBy = await this.decide(claim, bot, messages, lease.abort.signal, calls);
       if (lease.abort.signal.reason === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
       if (lease.abort.signal.aborted) return await this.end(claim, thread, task, "stopped", "停止しました。", [...calls, ...(await this.leaveUndone(claim))]);
@@ -298,7 +299,7 @@ export class Worker {
     const missing = bot.tools.filter((tool) => !plugin.tools.includes(tool));
     const context = await contextOf(this.store, thread);
     const reporting: Reporting = { report: null };
-    const own = context ? channelTools({ store: this.store, claim, config: this.config, context, messages, reporting }) : [];
+    const own = context ? channelTools({ store: this.store, claim, config: this.config, bot, context, messages, reporting }) : [];
     const guide = context && (await channelGuide(this.store, context));
     const functions = [...own, ...this.toolbox.specs(bot)];
     const steps = functions.length === 0 ? [] : await this.store.listSteps(claim.threadId);
