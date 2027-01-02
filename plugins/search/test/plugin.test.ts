@@ -51,6 +51,15 @@ test("読めるのは、利用者が書いた URL と、検索の結果と、読
   assert.equal(seen.length, count);
 });
 
+test("終わりの / だけが違う URL は、同じページとして読む", async () => {
+  const { seen, call } = setup({ read: () => page("本文") });
+  const said = ["https://example.com/a と https://example.com/b/ と https://example.com/c?d=e"];
+  const ok = async (url: string) => (await call("web_read", { url }, { said })).ok;
+  for (const url of ["https://example.com/a/", "https://example.com/b"]) assert.equal(await ok(url), true, url);
+  for (const url of ["https://example.com/a//", "https://example.com/c?d=e/"]) assert.equal(await ok(url), false, url);
+  assert.deepEqual(seen, ["https://example.com/a/", "https://example.com/b"]);
+});
+
 test("長いページは分けて返す。続きを読むときに、ページを読み直さない", async () => {
   const { seen, call } = setup({ read: () => page("あ".repeat(10_000) + "い".repeat(5_000)) });
   const said = [FOUND];

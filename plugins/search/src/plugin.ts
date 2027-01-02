@@ -40,7 +40,8 @@ const TROUBLES: Record<Trouble, string> = {
 export function search({ providers, shared, reader = createReader() }: SearchOptions): ToolPlugin {
   const web = new Search(providers, shared);
   const keyOf = (kind: "web" | "page", threadId: string, url: string) => `${kind}:${threadId}:${createHash("sha256").update(url).digest("base64url")}`;
-  const remember = (threadId: string, urls: Iterable<string>) => Promise.all([...new Set(urls)].map((url) => shared.set(keyOf("web", threadId, url), "1", SEEN_SECONDS)));
+  const seenKey = (threadId: string, url: string) => keyOf("web", threadId, sameOf(url));
+  const remember = (threadId: string, urls: Iterable<string>) => Promise.all([...new Set(urls)].map((url) => shared.set(seenKey(threadId, url), "1", SEEN_SECONDS)));
 
   async function pageOf(url: string, threadId: string, signal: AbortSignal): Promise<{ ok: true; text: string } | { ok: false; text: string }> {
     const key = keyOf("page", threadId, url);
@@ -95,7 +96,7 @@ export function search({ providers, shared, reader = createReader() }: SearchOpt
         }),
         approval: "run",
         async run({ url, from = 0 }, { threadId, signal, instructions }) {
-          const known = (await shared.get(keyOf("web", threadId, url))) !== null || (await instructions()).some((text) => urlsIn(text).includes(url));
+          const known = (await shared.get(seenKey(threadId, url))) !== null || (await instructions()).some((text) => urlsIn(text).some((said) => sameOf(said) === sameOf(url)));
           if (!known) return { ok: false, text: "この URL は、利用者の指示にも、検索の結果にも、読んだページにもありません。URL を自分で作らず、web_search で探してください。" };
           const page = await pageOf(url, threadId, signal);
           if (!page.ok) return page;
@@ -107,6 +108,11 @@ export function search({ providers, shared, reader = createReader() }: SearchOpt
       }),
     ],
   };
+}
+
+/** 終わりの / だけが違う URL を、同じものとみなす。モデルが付けたり落としたりするうえ、これだけでは会話の中身を外へ送れない。 */
+function sameOf(url: string): string {
+  return url.endsWith("/") && !/[?#]/.test(url) ? url.slice(0, -1) : url;
 }
 
 /** 文の中の URL。文の区切りの記号は、URL に含めない。 */

@@ -36,6 +36,21 @@ const event = (value: object) => `data: ${JSON.stringify(value)}\n\n`;
 const write = (content: string) => event({ choices: [{ delta: { content }, finish_reason: null }] });
 const finish = (finish_reason = "stop") => event({ choices: [{ delta: {}, finish_reason }] });
 
+test("モデルの癖に合わせた指示を、Bot の指示の後に足す", async (t) => {
+  const prompts: string[] = [];
+  const url = await serve(t, async (req, res) => {
+    if (req.method === "GET") return res.end("{}");
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    prompts.push(JSON.parse(body).messages[0].content);
+    res.end(write("はい") + finish());
+  });
+  for (const instructions of [undefined, "日本語だけで書く"]) {
+    await llamaServer({ url, apiKey: "k", sessions: memory(), shared, file, timing, ...(instructions && { instructions }) }).run(request());
+  }
+  assert.deepEqual(prompts, ["s", "s\n\n日本語だけで書く"]);
+});
+
 test("考えている間の文は流さず、答えだけを流す。使用量も返す", async (t) => {
   let sent: any;
   let key: string | undefined;
