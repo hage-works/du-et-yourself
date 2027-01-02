@@ -5,12 +5,13 @@ import { useEffect, useState } from "react";
 import type { StepView, ThreadView } from "@du-et-yourself/core/views";
 import { api, reasonOf } from "../lib/api.ts";
 import { decide } from "../lib/replica.ts";
-import { fieldsOf, headlineOf, labelOfState } from "../lib/steps.ts";
+import { fieldsOf, headlineOf, labelOfState, memoryChangeOf } from "../lib/steps.ts";
 import { timeOf } from "../lib/clock.ts";
 import { Markdown } from "./markdown.tsx";
 
 /** 1 つの答えの中で使った道具。畳んでおき、いま何をしているかだけを見せる。 */
 export function Steps({ steps }: { steps: StepView[] }) {
+  const changes = steps.flatMap((step) => memoryChangeOf(step) ?? []);
   const last = steps.at(-1)!;
   const failed = steps.filter((step) => step.state === "failed" || step.state === "unknown").length;
   return (
@@ -23,6 +24,9 @@ export function Steps({ steps }: { steps: StepView[] }) {
         </summary>
         <ol>{steps.map((step) => <Step key={step.id} step={step} />)}</ol>
       </details>
+      {changes.map(({ text, channel }, index) => (
+        <p key={index} className="remembered">{channel ? text : <Link href="/memory" prefetch={false}>{text}</Link>}</p>
+      ))}
     </li>
   );
 }

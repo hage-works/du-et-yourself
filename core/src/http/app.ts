@@ -3,10 +3,11 @@ import { mayRead, type Config } from "../config.ts";
 import type { AuthPlugin, ModelPlugin } from "../ports.ts";
 import { readQuotas } from "../quotas.ts";
 import { ID_PATTERN, newId } from "../id.ts";
-import type { ApprovalRequest, Channel, Message, ModelChoice, NewRecord, TaskStep, Thread, User } from "../records.ts";
+import { forgotten, looksSecret, MAX_MEMORY_TEXT, MAX_MEMORY_TOPIC, personOf, tooLong } from "../memory.ts";
+import type { ApprovalRequest, Channel, Memory, Message, ModelChoice, NewRecord, TaskStep, Thread, User } from "../records.ts";
 import type { ModelCatalog } from "../models.ts";
 import { today } from "../time.ts";
-import type { BotView, ChannelView, Status, ThreadDetail, ThreadView } from "../views.ts";
+import type { BotView, ChannelView, MemoryView, Status, ThreadDetail, ThreadView } from "../views.ts";
 import { NotDurableError, type RedisStore } from "../redis/store.ts";
 import { newChannel } from "../channels.ts";
 import { stopThread } from "../stop.ts";
@@ -33,6 +34,8 @@ export type AppOptions = {
 };
 
 const MAX_TEXT = 100_000;
+/** 覚えることを 1 度に足せる数。 */
+const MAX_ADDED = 100;
 /** チャンネルの目的と決まり。毎回モデルに渡すので、長くしすぎない。 */
 const MAX_TOPIC = 4_000;
 
@@ -108,6 +111,8 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
       }
       if (resource === "threads" && method === "POST") return json(await createThread(await body(request), user), 201);
       if (resource === "channels" && method === "POST") return json(await createChannel(await body(request), user), 201);
+      if (resource === "memories" && method === "GET") return json(await memories(url.searchParams.get("channel"), user));
+      if (resource === "memories" && method === "POST") return json(await remember(await body(request), user), 201);
     } else if (resource === "channels") {
       const channel = ID_PATTERN.test(id) ? await store.get("channels", id) : null;
       if (!channel) throw new HttpError(404, "チャンネルが見つかりません");
@@ -120,6 +125,12 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
       if (action === undefined && method === "GET") return json(await showThread(thread));
       if (action === "messages" && method === "POST") return json(await addMessage(id, await body(request), user), 202);
       if (action === "stop" && method === "POST") return json({ thread: await stop(id, user) });
+    } else if (resource === "memories") {
+      const memory = ID_PATTERN.test(id) ? await store.get("memories", id) : null;
+      // 人の範囲のものは、ほかの人には見せず、あるかどうかも教えない。
+      if (!memory || memory.forgottenAt !== undefined || (memory.scope === "person" && memory.owner !== personOf(user))) throw new HttpError(404, "覚えていることが見つかりません");
+      if (action === undefined && method === "POST") return json(await changeMemory(id, memory, await body(request)));
+      if (action === "forget" && method === "POST") return json(await forget(id, memory));
     } else if (resource === "steps") {
       if (!ID_PATTERN.test(id)) throw new HttpError(404, "見つかりません");
       if (action === "output" && method === "GET") return json({ output: await store.stepOutput(id) });
@@ -196,6 +207,66 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     await store.write([{ table: "channels", id, data: { ...channel, ...fields, updatedAt } }]);
     await store.confirmDurable();
     return { id, ...channel, ...fields, updatedAt };
+  }
+
+  /** チャンネルを指せばそのチャンネルの、指さなければ開いた人の、覚えていること。 */
+  async function memories(channelId: string | null, user: User | null): Promise<MemoryView[]> {
+    if (channelId !== null && !ID_PATTERN.test(channelId)) throw new HttpError(404, "チャンネルが見つかりません");
+    return (await (channelId === null ? store.listMemories("person", personOf(user)) : store.listMemories("channel", channelId))).map(({ id, data }) => ({ id, ...data }));
+  }
+
+  /** 画面で書いたものは、書いた人の言葉そのものなので、引用は要らない。 */
+  async function saveMemories(added: { id: string; data: Memory }[]): Promise<MemoryView[]> {
+    const { scope, owner } = added[0]!.data;
+    const all = (await store.listMemories(scope, owner)).filter(({ id }) => !added.some((memory) => memory.id === id));
+    for (const memory of added) {
+      const full = tooLong(all, memory.data);
+      if (full !== null) throw new HttpError(400, full);
+      all.push(memory);
+    }
+    await store.write(added.map(({ id, data }) => ({ table: "memories", id, data })));
+    await store.confirmDurable();
+    return added.map(({ id, data }) => ({ id, ...data }));
+  }
+
+  function memoryFields({ text, topic = "" }: Record<string, unknown>): Pick<Memory, "text" | "topic"> {
+    if (typeof text !== "string" || text.trim() === "" || text.length > MAX_MEMORY_TEXT) throw new HttpError(400, `覚えることは、1 件を ${MAX_MEMORY_TEXT} 文字までで書いてください`);
+    if (typeof topic !== "string" || topic.length > MAX_MEMORY_TOPIC) throw new HttpError(400, `場面や話題の名前は ${MAX_MEMORY_TOPIC} 文字までです`);
+    if (looksSecret(text)) throw new HttpError(400, "鍵やトークンに見える値が入っているので、覚えません");
+    return { text: text.trim(), ...(topic.trim() !== "" && { topic: topic.trim() }) };
+  }
+
+  /** 人が書いた決まりを、まとめて足す。 */
+  async function remember({ items, topic, channelId }: Record<string, unknown>, user: User | null): Promise<MemoryView[]> {
+    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_ADDED) throw new HttpError(400, `1 度に足せるのは ${MAX_ADDED} 件までです`);
+    if (channelId !== undefined && (typeof channelId !== "string" || !ID_PATTERN.test(channelId) || !(await store.get("channels", channelId)))) throw new HttpError(400, "チャンネルが見つかりません");
+    const now = Date.now();
+    const added = items.map((item: Record<string, unknown> | null, index) => {
+      const id = item?.id;
+      if (typeof id !== "string" || !ID_PATTERN.test(id)) throw new HttpError(400, "id に UUID を入れてください");
+      const at = now + index;
+      return { id, data: {
+        ...(channelId === undefined ? { scope: "person" as const, owner: personOf(user) } : { scope: "channel" as const, owner: channelId as string }),
+        kind: "rule" as const, ...memoryFields({ text: item!.text, topic }), createdAt: at, updatedAt: at,
+      } };
+    });
+    if (new Set(added.map(({ id }) => id)).size < added.length || (await Promise.all(added.map(({ id }) => store.get("memories", id)))).some((found) => found !== null)) {
+      throw new HttpError(409, "同じ ID のものがすでにあります");
+    }
+    return saveMemories(added);
+  }
+
+  /** shared を真にすると、どの区画の Bot にも渡す。区画を足すことはできない。 */
+  async function changeMemory(id: string, { topic: _topic, area, ...memory }: Memory, input: Record<string, unknown>): Promise<MemoryView> {
+    const fields = memoryFields({ text: memory.text, topic: _topic, ...input });
+    if (memory.kind === "note" && fields.topic === undefined) throw new HttpError(400, "メモには、場面や話題の名前を書いてください");
+    return (await saveMemories([{ id, data: { ...memory, ...fields, ...(area !== undefined && input.shared !== true && { area }), updatedAt: Date.now() } }]))[0]!;
+  }
+
+  async function forget(id: string, memory: Memory) {
+    await store.write([forgotten({ id, data: memory })]);
+    await store.confirmDurable();
+    return { id };
   }
 
   /** 最初の指示と一緒に会話を作る。ここより後に会話の記録を書くのは、タスクを取った Pod だけ。 */

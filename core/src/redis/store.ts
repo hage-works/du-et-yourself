@@ -2,7 +2,7 @@ import { getLogger } from "@logtape/logtape";
 import { createClient } from "redis";
 import type { ChannelView, Draft, MessageView, StepView, TextDelta, ThreadState, ThreadView } from "../views.ts";
 import type { SharedState } from "../ports.ts";
-import type { NewRecord, StoredRecord, TableName, Tables, Thread } from "../records.ts";
+import type { Memory, Message, NewRecord, StoredRecord, TableName, Tables, Thread } from "../records.ts";
 import { keysFor, type Keys } from "./keys.ts";
 import * as scripts from "./scripts.ts";
 
@@ -40,10 +40,14 @@ export type Change =
 /** 変化の列の先頭。まだ何も流れていないことを表す。 */
 export const FIRST_POSITION = "0-0";
 
+/** 探すときに、一度に読む会話の数。 */
+const SEARCH_THREADS = 50;
+
 /** 道具の結果の全文を置いておく長さ。過ぎた後は、記録に残した初めと終わりだけが読める。 */
 const STEP_OUTPUT_TTL_SECONDS = 7 * 24 * 60 * 60;
 
-type IndexEntry = { key: string; score: number };
+/** score がなければ、索引から外す。 */
+type IndexEntry = { key: string; score?: number };
 
 function indexOf(record: NewRecord): IndexEntry[] {
   switch (record.table) {
@@ -60,6 +64,10 @@ function indexOf(record: NewRecord): IndexEntry[] {
       return [{ key: `thread:${record.data.threadId}:messages`, score: record.data.createdAt }];
     case "task_steps":
       return [{ key: `thread:${record.data.threadId}:steps`, score: record.data.startedAt }];
+    case "memories": {
+      const { scope, owner, updatedAt, forgottenAt } = record.data;
+      return [{ key: `memories:${scope}:${owner}`, ...(forgottenAt === undefined && { score: updatedAt }) }];
+    }
     case "tasks":
     case "llm_calls":
     case "approvals":
@@ -152,6 +160,41 @@ export class RedisStore {
 
   async listMessages(threadId: string) {
     return this.getMany("messages", await this.client.zRange(this.keys.threadMessages(threadId), 0, -1));
+  }
+
+  /** 覚えていることを、新しい順に返す。 */
+  async listMemories(scope: Memory["scope"], owner: string): Promise<{ id: string; data: Memory }[]> {
+    return this.getMany("memories", await this.client.zRange(this.keys.memories(scope, owner), 0, -1, { REV: true }));
+  }
+
+  /**
+   * 会話の記録から、言葉（小文字、NFKC）を全部含む発言を、新しい会話から順に探す。
+   * timeoutMs で打ち切る。complete が偽なら、古い会話を見ていない。
+   */
+  async searchMessages(
+    words: string[], limit: number, accept: (id: string, thread: Thread) => boolean, timeoutMs: number, signal: AbortSignal,
+  ): Promise<{ hits: { threadId: string; thread: Thread; message: Message }[]; complete: boolean }> {
+    const deadline = Date.now() + timeoutMs;
+    const hits: { threadId: string; thread: Thread; message: Message }[] = [];
+    for (let from = 0; words.length > 0; from += SEARCH_THREADS) {
+      const ids = await this.client.zRange(this.keys.threads, from, from + SEARCH_THREADS - 1, { REV: true });
+      if (ids.length === 0) break;
+      const threads = (await this.getMany("threads", ids)).filter(({ id, data }) => accept(id, data));
+      for (const { id: threadId, data: thread } of threads) {
+        signal.throwIfAborted();
+        if (Date.now() > deadline) return { hits, complete: false };
+        const messages = (await this.listMessages(threadId)).map(({ data }) => data)
+          // 司令役が渡した写しと、許可への返事は、元の発言と同じか、探す中身がない。
+          .filter(({ role, copiedFrom }) => copiedFrom === undefined && (role === "user" || role === "bot" || role === "report"));
+        for (const message of messages.toReversed()) {
+          const text = message.text.normalize("NFKC").toLowerCase();
+          if (!words.every((word) => text.includes(word))) continue;
+          hits.push({ threadId, thread, message });
+          if (hits.length >= limit) return { hits, complete: true };
+        }
+      }
+    }
+    return { hits, complete: true };
   }
 
   /** 道具を使ったことを、使い始めた順に返す。 */

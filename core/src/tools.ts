@@ -1,6 +1,7 @@
 import { getLogger } from "@logtape/logtape";
 import type { BotConfig, Config } from "./config.ts";
 import { newId } from "./id.ts";
+import { MEMORY_TOOLS } from "./memory.ts";
 import type { Approval, PluginTool, ToolOutput, ToolPlugin, ToolSpec } from "./ports.ts";
 import type { NewRecord, StepState, TaskStep } from "./records.ts";
 import { LostLeaseError, type Claim, type RedisStore } from "./redis/store.ts";
@@ -28,8 +29,8 @@ export const TOOL_INSTRUCTIONS = `道具の使い方:
 - 失敗したら、返ってきた文を読んで原因を直す。していないこと、確かめていないことを、したと書かない。
 - 最後の答えには、何をしたか、どう確かめたか、残っていることを書く。`;
 
-/** チャンネルの会話が使う道具の名前（channels.ts）。プラグインの道具には付けられない。 */
-const RESERVED = ["start_thread", "send_to_thread", "stop_thread", "read_thread", "report"];
+/** 中心が持つ道具の名前（channels.ts と memory.ts）。プラグインの道具には付けられない。 */
+const RESERVED = ["start_thread", "send_to_thread", "stop_thread", "read_thread", "report", ...MEMORY_TOOLS];
 
 /** Bot が使える道具 1 つ。approval は、設定を当てた後の扱い。 */
 type BotTool = { tool: PluginTool; approval: Approval };
@@ -47,7 +48,7 @@ export class Toolbox {
       const plugin = plugins.get(name);
       if (!plugin) throw new ConfigError(`tools.${name} のプラグインがありません`);
       const reserved = plugin.tools.find((tool) => RESERVED.includes(tool.name));
-      if (reserved) throw new ConfigError(`tools.${name} の道具 ${reserved.name} の名前は、チャンネルの道具と重なるので使えません`);
+      if (reserved) throw new ConfigError(`tools.${name} の道具 ${reserved.name} の名前は、中心が持つ道具と重なるので使えません`);
       const unknown = Object.keys(approval).find((tool) => !plugin.tools.some((candidate) => candidate.name === tool));
       if (unknown) {
         throw new ConfigError(`tools.${name}.approval.${unknown} は知らない道具です。あるのは ${plugin.tools.map((tool) => tool.name).join("、")} です`);

@@ -6,7 +6,9 @@ import { CHOOSER_SYSTEM_PROMPT, chooserPrompt, parseDecision } from "./choice.ts
 import { channelGuide, channelTools, contextOf, hideOtherAreas, reportFrom, reportRecord, REPORT_LABELS, type ChannelContext, type Reporting } from "./channels.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { newId } from "./id.ts";
+import { memoriesFor, memoryContext, memoryGuide, memoryTools } from "./memory.ts";
 import { ModelCatalog } from "./models.ts";
+import { systemPromptOf } from "./prompt.ts";
 import type { ModelPlugin, ModelRequest, ModelResult } from "./ports.ts";
 import type { AnsweredBy, LlmCall, Message, NewRecord, Task, Thread } from "./records.ts";
 import { today } from "./time.ts";
@@ -299,22 +301,22 @@ export class Worker {
     const missing = bot.tools.filter((tool) => !plugin.tools.includes(tool));
     const context = await contextOf(this.store, thread);
     const reporting: Reporting = { report: null };
-    const own = context ? channelTools({ store: this.store, claim, config: this.config, bot, context, messages, reporting }) : [];
+    const memory = memoryContext(thread, messages, claim);
+    const remembered = memoryGuide(await memoriesFor(this.store, bot, memory));
+    const own = [
+      ...(context ? channelTools({ store: this.store, claim, config: this.config, bot, context, messages, reporting }) : []),
+      ...memoryTools({ store: this.store, claim, config: this.config, bot, context: memory, messages }),
+    ];
     const guide = context && (await channelGuide(this.store, context));
     const functions = [...own, ...this.toolbox.specs(bot)];
-    const steps = functions.length === 0 ? [] : await this.store.listSteps(claim.threadId);
+    const steps = await this.store.listSteps(claim.threadId);
     const interrupted = closeInterrupted(steps, claim.taskId);
     if (interrupted.length > 0) await this.store.writeAs(claim, interrupted);
     const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, llm, signal, own });
     const request = (from: Thread["resume"]): ModelRequest => ({
       threadId: claim.threadId,
       model,
-      systemPrompt: [
-        bot.systemPrompt,
-        ...(missing.length === 0 ? [] : [`この回は、次の道具を使えません: ${missing.join("、")}。使ったふりをせず、必要なら使えないと書いてください。`]),
-        ...(guide === null ? [] : [guide]),
-        ...[this.toolbox.guide(bot)].filter((text) => text !== ""),
-      ].join("\n\n"),
+      systemPrompt: systemPromptOf({ bot, tools: this.toolbox.guide(bot), memory: remembered, missing, channel: guide }),
       prompt: (claim.attempt > 1 && steps.some((step) => step.taskId === claim.taskId) ? `${INTERRUPTED}\n\n` : "")
         + buildPrompt(messages, claim.messageIds, from === undefined, steps, claim.noteIds),
       tools: bot.tools.filter((tool) => plugin.tools.includes(tool)),

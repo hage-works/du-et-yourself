@@ -21,6 +21,11 @@ local function thread_changed(prefix, thread)
   add_change(prefix, 'type', 'threads', 'id', thread)
   redis.call('PUBLISH', prefix .. 'changes', '')
 end
+local function add_to_index(prefix, r)
+  for _, i in ipairs(r.index) do
+    if i.score then redis.call('ZADD', prefix .. i.key, i.score, r.id) else redis.call('ZREM', prefix .. i.key, r.id) end
+  end
+end
 local function mark_waiting(prefix, r)
   if r.table ~= 'approvals' then return end
   local lane = prefix .. 'lane:' .. r.thread
@@ -47,9 +52,7 @@ local function write_records(prefix, now, records)
     local key = prefix .. 'rec:' .. r.table .. ':' .. r.id
     local version = redis.call('HINCRBY', key, 'version', 1)
     redis.call('HSET', key, 'at', now, 'json', r.json)
-    for _, i in ipairs(r.index) do
-      redis.call('ZADD', prefix .. i.key, i.score, r.id)
-    end
+    add_to_index(prefix, r)
     redis.call('XADD', prefix .. 'outbox', '*', 'table', r.table, 'id', r.id, 'version', version, 'at', now, 'json', r.json)
     mark_waiting(prefix, r)
     if r.table == 'channels' then add_change(prefix, 'type', 'channels', 'id', r.id) end
@@ -297,7 +300,7 @@ for _, r in ipairs(cjson.decode(ARGV[2])) do
   local key = prefix .. 'rec:' .. r.table .. ':' .. r.id
   if tonumber(redis.call('HGET', key, 'version') or '0') < r.version then
     redis.call('HSET', key, 'version', r.version, 'at', r.at, 'json', r.json)
-    for _, i in ipairs(r.index) do redis.call('ZADD', prefix .. i.key, i.score, r.id) end
+    add_to_index(prefix, r)
     if r.queue then redis.call('HSET', prefix .. 'lane:' .. r.id, 'queue', r.queue) end
     mark_waiting(prefix, r)
   end

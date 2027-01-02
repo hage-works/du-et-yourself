@@ -48,6 +48,8 @@ const PAGES: { name: string; path: string; ready: string; then?: string }[] = [
   { name: "approval", path: paths.asking, ready: ".approval.waiting" },
   { name: "thread-top", path: paths.asking, ready: ".approval.waiting", then: "document.querySelector('.scroller').scrollTop = 0; document.querySelector('.steps details').open = true" },
   { name: "working", path: paths.working, ready: ".steps" },
+  { name: "memory", path: "/memory", ready: ".memories li" },
+  { name: "channel-memory", path: paths.channel, ready: ".approval.waiting", then: "document.querySelectorAll('.channel-tools > details')[1].open = true" },
   { name: "new-channel", path: "/channel/new", ready: ".channel-form select" },
 ];
 
@@ -61,7 +63,7 @@ try {
   for (const [size, { width, height }] of Object.entries(SIZES)) {
     for (const scheme of ["light", "dark"] as const) {
       for (const { name, path, ready, then } of PAGES) {
-        if (scheme === "dark" && !["channel", "approval"].includes(name)) continue;
+        if (scheme === "dark" && !["channel", "approval", "memory"].includes(name)) continue;
         await chrome.resize(width, height, scheme, size === "phone");
         await chrome.open(origin + path, ready);
         if (then) await chrome.evaluate(then);

@@ -8,6 +8,7 @@ export function keysFor(prefix: string) {
     channelThreads: (channelId: string) => `${prefix}channel:${channelId}:threads`,
     threadMessages: (threadId: string) => `${prefix}thread:${threadId}:messages`,
     threadSteps: (threadId: string) => `${prefix}thread:${threadId}:steps`,
+    memories: (scope: string, owner: string) => `${prefix}memories:${scope}:${owner}`,
     /** 道具の結果の全文。期限を付けて置く。 */
     stepOutput: (stepId: string) => `${prefix}step:${stepId}:output`,
     /** 本体にまだ届いていない記録。 */

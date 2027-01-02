@@ -120,6 +120,29 @@ export type ApprovalRequest = {
   decidedBy?: User;
 };
 
+/** 会話をまたいで覚えておくこと。rule は利用者が言った決まり、note は分かったことや決まったこと。 */
+export type Memory = {
+  /** person は、その人のどの会話でも。channel は、そのチャンネルだけ。 */
+  scope: "person" | "channel";
+  /** 人の ID（認証を使わない設定では空）か、チャンネルの ID。 */
+  owner: string;
+  kind: "rule" | "note";
+  text: string;
+  /** 使う場面か話題。rule になければ、いつも守る。 */
+  topic?: string;
+  /** rule の根拠になった、利用者の発言。画面で書いたものにはない。 */
+  quote?: string;
+  /** 覚えた会話と Bot。画面で書いたものにはない。 */
+  threadId?: string;
+  botId?: string;
+  /** 読んでよい Bot の区画。なければ、どの Bot も読める。 */
+  area?: string;
+  createdAt: number;
+  updatedAt: number;
+  /** 忘れた。text は空になる。 */
+  forgottenAt?: number;
+};
+
 export type LlmCall = {
   threadId: string;
   taskId: string;
@@ -150,11 +173,12 @@ export type Tables = {
   llm_calls: LlmCall;
   task_steps: TaskStep;
   approvals: ApprovalRequest;
+  memories: Memory;
 };
 
 export type TableName = keyof Tables;
 
-export const TABLE_NAMES: readonly TableName[] = ["channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals"];
+export const TABLE_NAMES: readonly TableName[] = ["channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals", "memories"];
 
 /**
  * 書き込む記録。版の番号は Redis が付ける。

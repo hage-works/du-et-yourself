@@ -30,6 +30,21 @@ export function headlineOf({ input, approval }: StepView): string {
   return String(text).trim().split("\n")[0]!.slice(0, 200);
 }
 
+/** 覚えたか忘れたなら、それを知らせる文。次の会話からの答えが変わるので、畳まずに見せる。channel は、チャンネルだけのこと。 */
+export function memoryChangeOf({ tool, state, input, output }: StepView): { text: string; channel: boolean } | null {
+  if (state !== "done") return null;
+  if (tool === "forget") return output === undefined ? null : { text: output, channel: false };
+  if (tool !== "remember") return null;
+  try {
+    const { text, scope } = JSON.parse(input) as { text: string; scope?: string };
+    const channel = scope === "channel";
+    // ほかの Bot には渡らないことを、その場で伝える。渡すかどうかは、覚えていることの画面で決める。
+    const area = /区画「(.+?)」/.exec(output ?? "")?.[1];
+    const only = area === undefined ? "" : `（区画「${area}」の Bot だけ）`;
+    return { text: `${channel ? "このチャンネルのこととして" : ""}覚えました: ${text}${only}`, channel };
+  } catch { return { text: "覚えました", channel: false }; }
+}
+
 /** 渡した値を、名前と中身に分ける。 */
 export function fieldsOf(input: string): [string, string][] {
   let value: unknown;
