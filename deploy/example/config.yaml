@@ -49,6 +49,12 @@ channels:
   lead: secretary
   work: engineer
 
+# 会話に付けるファイル。中身は Redis に置くので、合計は Redis の maxmemory（deploy/base は 512 MB）より十分に小さくする。書かなければ、次の値。
+# files:
+#   maxFileMB: 10
+#   maxTotalMB: 128
+#   keepDays: 30
+
 # Bot に持たせる道具。使う Bot の tools に、ここの名前を足す（例: tools: [workspace, github]）。
 # どのモデルでも使える。使い方と、許可の尋ね方は orchestrator/README.md の「Bot に持たせる道具」。
 # tools:
@@ -94,3 +100,14 @@ auth:
   # パスワードは、環境変数「LOGIN_PASSWORD_ と、大文字にした id」に置く。下の例なら LOGIN_PASSWORD_ALICE
   users:
     - { id: alice, name: Alice }
+
+# 画面を開いていない人への知らせ。許可を待っている、答えが出た、失敗した、などを伝える。答えの中身は送らない。
+# 環境変数 SLACK_BOT_TOKEN を足して有効にする（作り方は plugins/slack/README.md）。
+# notices:
+#   # 知らせから開く画面の場所。ALLOWED_HOSTS に入っている名前にする
+#   url: http://192.0.2.20
+#   through:
+#     - plugin: slack
+#       # 利用者の id ごとの、Slack のメンバー ID。1 つだけ書けば（to: C0123456789）、全員の分をそこへ送る
+#       to:
+#         alice: U0123456789

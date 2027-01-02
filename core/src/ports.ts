@@ -1,5 +1,5 @@
 import type { ZodObject, infer as Infer } from "zod";
-import type { Effort, StoredRecord, Usage, User } from "./records.ts";
+import type { Effort, FileKind, StoredRecord, Usage, User } from "./records.ts";
 import type { Dict } from "./settings.ts";
 import type { Quota } from "./views.ts";
 
@@ -21,8 +21,22 @@ export type Tool = (typeof TOOLS)[number];
 /** モデルに渡す、道具の説明。 */
 export type ToolSpec = { name: string; description: string; input: ZodObject };
 
-/** 道具の結果。text はモデルに渡す文章。ok が偽なら、うまくいかなかった。 */
-export type ToolOutput = { ok: boolean; text: string };
+/** 道具の結果。text はモデルに渡す文章。ok が偽なら、うまくいかなかった。files は、続けてモデルに見せるもの。 */
+export type ToolOutput = { ok: boolean; text: string; files?: readonly ModelFile[] };
+
+/** モデルにそのまま見せるファイル。data は base64。 */
+export type ModelFile = { id: string; name: string; kind: "image" | "pdf"; type: string; data: string };
+
+/** 会話に付いたファイル。name は会話の中で重ならない。中身が消えていれば null。 */
+export type AttachedFile = { name: string; size: number; read(): Promise<Uint8Array | null> };
+
+/** 差し込み口: ファイルの中身を置く場所。上限と期限は中心が決める。 */
+export type BlobStore = {
+  put(name: string, bytes: Uint8Array): Promise<void>;
+  get(name: string): Promise<Buffer | null>;
+  /** ない名前は無視する。 */
+  delete(names: string[]): Promise<void>;
+};
 
 /** run: 尋ねずに動かす。ask: 利用者の許可を待つ。 */
 export type Approval = "run" | "ask";
@@ -35,6 +49,10 @@ export type ToolContext = {
   instructions(): Promise<string[]>;
   /** この会話が、その相手（プラグインの中での名前）の変化を待つようにする。on が偽ならやめる。見に行くのは、プラグインの watch。 */
   watch(subject: string, title: string, on?: boolean): Promise<void>;
+  /** この会話に付いたファイル。 */
+  files(): Promise<AttachedFile[]>;
+  /** ファイルを、この答えに付ける。付けられなければ、その理由を返す。 */
+  share(name: string, bytes: Uint8Array): Promise<string | null>;
 };
 
 export type WatchRequest = {
@@ -90,6 +108,8 @@ export function defineTool<S extends ZodObject>(tool: ToolDefinition<S>): Plugin
 export type ToolPlugin = {
   name: string;
   tools: readonly PluginTool[];
+  /** 会話に付いたファイルを、道具から使える場所に置くか。 */
+  placesFiles?: true;
   /** 代わりになる、モデルの提供元の道具。答えるモデルがそれを備えていて、Bot に持たせているときは、このプラグインの道具を渡さない。 */
   standsInFor?: Tool;
   /** 道具の使い方のうち、1 つの道具の説明に収まらないこと。モデルへの指示に足す。 */
@@ -109,6 +129,8 @@ export type ModelRequest = {
   effort?: Effort;
   systemPrompt: string;
   prompt: string;
+  /** prompt と一緒に見せるファイル。reads が返した種類のものだけ。 */
+  files?: readonly ModelFile[];
   /** この Bot に使わせてよい、提供元の道具。ここにないものは使わせない。 */
   tools: readonly Tool[];
   /** 中心が動かす道具。モデルが呼んだら callTool に渡し、結果をモデルに返す。 */
@@ -116,10 +138,10 @@ export type ModelRequest = {
   /** 名前と値の確かめ、許可、記録、上限は中心が受け持つ。signal で止められたときだけ例外を投げる。 */
   callTool(name: string, input: unknown): Promise<ToolOutput>;
   /**
-   * 答えている途中に届いた、利用者の言葉。なければ null。受け取ったら、利用者の発言としてモデルに渡す。
+   * 答えている途中に届いた、利用者の言葉。なければ null。受け取ったら、利用者の発言としてモデルに渡す。files は画像だけ。
    * callTool の結果をモデルに渡す前にだけ呼ぶ。そこなら、モデルは必ずもう一度続きを書く。
    */
-  incoming?(): Promise<string | null>;
+  incoming?(): Promise<{ text: string; files: readonly ModelFile[] } | null>;
   /** 前回の続きから始めるときの値。なければ新しく始める。 */
   resume?: { sessionId: string; costUsd: number };
   signal: AbortSignal;
@@ -171,6 +193,8 @@ export type ModelPlugin = {
   refused?(): Promise<Record<string, string>>;
   /** signal で止められたときは、例外を投げるか failed を返す。 */
   run(request: ModelRequest): Promise<ModelResult>;
+  /** 文字のほかに、そのまま見られるもの。なければ、何も見られない。画面が開いている間、繰り返し呼ばれる。 */
+  reads?(): Promise<readonly FileKind[]>;
   /** いま呼べるかを、モデルを動かさずに確かめる。なければ、いつでも呼べるとみなす。画面が開いている間、繰り返し呼ばれる。 */
   check?(): Promise<Availability>;
   /**
@@ -210,12 +234,27 @@ export type SharedState = {
   increment(key: string, ttlSeconds: number): Promise<number>;
 };
 
+/** 利用者への知らせ。text は 1 文で、答えの中身や許可する内容は入らない。url は、画面のその会話。 */
+export type Notice = { text: string; url: string };
+
+/** 差し込み口: 知らせ。画面を開いていない人に届ける。 */
+export type NotifierPlugin = {
+  name: string;
+  /**
+   * userId はログインに使う ID（認証を使わない設定では空）。たまっていれば notices は 2 つ以上になる。1 つにまとめて送る。
+   * 届け先を決めていない人なら、何もせずに偽を返す。届いたと確かめられなければ例外を投げる。後でもう一度呼ばれるので、2 度届くことはあってよい。
+   */
+  send(userId: string, notices: readonly Notice[]): Promise<boolean>;
+};
+
 /** プラグインを作るときに渡すもの。 */
 export type PluginContext = {
   /** 環境変数を読む。なければ例外を投げる。 */
   env(name: string): string;
   sessions: SessionLog;
   shared: SharedState;
+  /** モデルに見せる形のファイル。同じ ID からは、いつも同じものを返す。消えていれば null。 */
+  file(id: string): Promise<ModelFile | null>;
   /** どの Pod かを問わず、その会話が動いているか、順番を待っているか。 */
   busy(threadId: string): Promise<boolean>;
 };
@@ -231,3 +270,5 @@ export type ToolPluginFactory = { name: string; create(settings: Dict, context: 
 export type BackingStoreFactory = { name: string; create(settings: Dict, context: PluginContext): BackingStore };
 
 export type AuthPluginFactory = { name: string; create(settings: Dict, context: PluginContext): AuthPlugin };
+
+export type NotifierPluginFactory = { name: string; create(settings: Dict, context: PluginContext): NotifierPlugin };

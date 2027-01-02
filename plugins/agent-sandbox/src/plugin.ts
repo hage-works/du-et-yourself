@@ -36,6 +36,7 @@ export function agentSandbox({ places, kinds, login, environment, secret, scope,
   const { tools, guide: how } = desk(remote, [KEEP, ...(kinds.length > 1 ? [choices(kinds)] : []), guide].filter((text) => text !== "").join("\n"));
   return {
     name: "agent-sandbox",
+    placesFiles: true,
     guide: how,
     tools: kinds.length > 1 ? [...tools, chooser(places, kinds)] : tools,
     settle: (threadId) => places.settle(threadId),

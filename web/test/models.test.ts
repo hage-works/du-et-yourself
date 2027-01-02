@@ -4,7 +4,7 @@ import type { ModelView } from "@du-et-yourself/core/views";
 import { labelOf, optionOf, pickModel } from "../lib/models.ts";
 
 const option = (model: string, efforts: ("low" | "medium" | "high")[]) => ({ model, name: model.toUpperCase(), note: null, efforts, effort: efforts[0] ?? null, refused: null });
-const base = { description: null, tools: [], used: 0, limit: 1, availability: { ready: true as const }, quota: null };
+const base = { description: null, tools: [], reads: [], used: 0, limit: 1, availability: { ready: true as const }, quota: null };
 const models: ModelView[] = [{ ...base, name: "cloud", options: [option("new", ["medium", "high"]), option("old", ["low", "high"])] }, { ...base, name: "home", options: [option("local", [])] }];
 
 test("モデルを替えても、対応していればエフォートを続け、なければ初めの段階に戻す", () => {

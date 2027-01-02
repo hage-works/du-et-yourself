@@ -6,7 +6,7 @@ import { createServer } from "node:http";
  * 「$ コマンド」と言われたら、作業環境でそのまま動かし、返ってきた文をそのまま答える。
  */
 createServer(async (request, response) => {
-  if (request.url === "/health") return response.end("{}");
+  if (request.method === "GET") return response.end("{}");
   const { messages } = JSON.parse((await request.toArray()).join("")) as { messages: { role: string; content: string }[] };
   const last = messages.at(-1)!;
   const command = last.role === "user" ? /^\$ ([^]*)$/m.exec(last.content)?.[1] : undefined;

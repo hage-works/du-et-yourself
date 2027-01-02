@@ -23,6 +23,7 @@
     "@du-et-yourself/plugin-password": "workspace:*",
     "@du-et-yourself/plugin-search": "workspace:*",
     "@du-et-yourself/plugin-sheets": "workspace:*",
+    "@du-et-yourself/plugin-slack": "workspace:*",
     "@du-et-yourself/plugin-ssh": "workspace:*",
     "@logtape/logtape": "catalog:"
   },

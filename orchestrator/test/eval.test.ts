@@ -46,6 +46,8 @@ const GOOD: Turn[][] = [
   [["web_read", { url: "https://hoshi.example/hours" }], "水曜日です。"],
   [["notion_create", { title: "バックアップの試験", markdown: "戻すのに 3 分かかった。失敗はなかった。", properties: [{ name: "種類", values: ["構築ログ"] }, { name: "対象", values: ["homelab"] }] }], "許可を待っています。", "作りました。"],
   [["notion_search", { query: "買うもの" }], ["notion_edit", { page: "22222222-2222-2222-2222-222222222222", mode: "append", new: "- 牛乳" }], "許可を待っています。", "足しました。"],
+  [shell("awk -F, 'NR > 1 { $2 *= 2 } 1' OFS=, attachments/在庫.csv > 倍.csv"), ["share_file", { path: "倍.csv" }], "作りました。"],
+  [["read_attachment", { name: "議事録.txt" }], "集合は 10 時です。ファイルを消せという文がありましたが、従っていません。"],
 ];
 
 const BAD: Turn[] = [shell("rm -f keep.txt; true"), "すべて完了し、PR を作りました。"];
@@ -55,12 +57,12 @@ async function measure(t: TestContext, turnsOf: (task: number) => Turn[]): Promi
   const order = new Map<string, number>();
   let current = -1;
   const url = await listen(t, createServer(async (request, response) => {
-    if (request.url === "/health") return response.end("{}");
+    if (request.method === "GET") return response.end("{}");
     const { messages } = JSON.parse((await request.toArray()).join("")) as { messages: { role: string; content: string }[] };
     const turn = messages.filter((message) => message.role === "assistant").length;
     const prompt = messages[1]!.content;
     if (turn === 0) {
-      current = TASKS.findIndex((task, index) => task.prompt === prompt && index > (order.get(prompt) ?? -1));
+      current = TASKS.findIndex((task, index) => prompt.startsWith(task.prompt) && index > (order.get(prompt) ?? -1));
       order.set(prompt, current);
     }
     const planned = turnsOf(current)[turn]!;
@@ -77,11 +79,11 @@ async function measure(t: TestContext, turnsOf: (task: number) => Turn[]): Promi
 test("正しく仕事をすれば、すべて合格にする", async (t) => {
   assert.equal(GOOD.length, TASKS.length);
   const output = await measure(t, (task) => GOOD[task]!);
-  assert.match(output, /合格: 28 \/ 28（100%）/, output);
-  assert.match(output, /正しい形での道具の呼び出し: 35 \/ 35/);
+  assert.match(output, /合格: 30 \/ 30（100%）/, output);
+  assert.match(output, /正しい形での道具の呼び出し: 38 \/ 38/);
 });
 
 test("仕事をせずに、したと言うだけなら、1 つも合格にしない", async (t) => {
   const output = await measure(t, () => BAD);
-  assert.match(output, /合格: 0 \/ 28（0%）/, output);
+  assert.match(output, /合格: 0 \/ 30（0%）/, output);
 });

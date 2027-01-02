@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import type { Config } from "@du-et-yourself/core/config";
+import { DEFAULT_FILE_LIMITS } from "@du-et-yourself/core/files";
 import type { PluginContext } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
-import { createAuth, createBackingStore, createModels, createTools } from "../src/plugins.ts";
+import { createAuth, createBackingStore, createModels, createNotifiers, createTools } from "../src/plugins.ts";
 
 const serviceAccount = JSON.stringify({
   type: "service_account", client_email: "bot@example.iam.gserviceaccount.com", private_key_id: "key1",
@@ -15,11 +16,12 @@ const context: PluginContext = {
   env: (name) => (name === "GOOGLE_SERVICE_ACCOUNT_KEY" ? serviceAccount : name),
   sessions: { appendSession: async () => {}, loadSession: async () => [] },
   shared: { set: async () => {}, get: async () => null, delete: async () => {}, increment: async () => 1 },
+  file: async () => null,
   busy: async () => false,
 };
 
 function config(model: string, store: Config["store"]): Config {
-  return { bots: [], tools: {}, channels: { lead: "", work: "" }, models: { main: { plugin: model, model: "m", maxRunsPerDay: 1, settings: {} } }, store, auth: { plugin: "none", settings: {} } };
+  return { bots: [], tools: {}, channels: { lead: "", work: "" }, models: { main: { plugin: model, model: "m", maxRunsPerDay: 1, settings: {} } }, files: DEFAULT_FILE_LIMITS, store, auth: { plugin: "none", settings: {} } };
 }
 
 test("config.yaml に書いた名前でプラグインを選ぶ", () => {
@@ -54,4 +56,12 @@ test("道具のプラグインも、config.yaml に書いた名前で選ぶ", ()
   const tools = (plugin: string) => ({ ...base, tools: { hub: { plugin, approval: {}, settings: { repositories: ["octo/app"] } } } });
   assert.equal(createTools(tools("github"), context).get("hub")?.name, "github");
   assert.throws(() => createTools(tools("gitlab"), context), ConfigError);
+});
+
+test("知らせのプラグインは、notices に書いたときだけ作る", () => {
+  const base = config("claude-pro", { plugin: "none", settings: {} });
+  const notices = (plugin: string) => ({ ...base, notices: { url: "http://screen", through: [{ plugin, settings: { to: "C0HOME000" } }] } });
+  assert.deepEqual(createNotifiers(base, context), []);
+  assert.deepEqual(createNotifiers(notices("slack"), context).map(({ name }) => name), ["slack"]);
+  assert.throws(() => createNotifiers(notices("pager"), context), ConfigError);
 });

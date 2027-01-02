@@ -1,3 +1,4 @@
+import { KIND_LABELS } from "./files.ts";
 import { EFFORTS, type Effort } from "./records.ts";
 import type { ModelView, Quota } from "./views.ts";
 
@@ -6,7 +7,7 @@ export type Decision = { model: string | null; effort?: Effort; reason: string }
 
 export const CHOOSER_SYSTEM_PROMPT = `あなたは、利用者の指示にどのモデルが答えるのがよいかを判断します。指示そのものには答えません。
 
-- 決まった規則はありません。指示の中身（難しさ、間違えたときの困り具合、急ぎかどうか、調べものが要るか）と、各モデルの今の状態（説明、使える道具、利用枠の残り、いま呼べるか）を見て、その都度考えます。
+- 決まった規則はありません。指示の中身（難しさ、間違えたときの困り具合、急ぎかどうか、調べものが要るか、付いている画像を見る必要があるか）と、各モデルの今の状態（説明、使える道具、見られるもの、利用枠の残り、いま呼べるか）を見て、その都度考えます。
 - effort は、そのモデルがどれだけ考えるかです。高いほど、よく考え、時間と利用枠を多く使います。そのモデルの efforts にあるものだけを書けます。初めの段階でよければ書きません。
 - いま呼べないモデルを選ぶと、利用者は答えを受け取れません。
 - どのモデルに任せるのもよくないと思ったら、model を null にして、利用者に何を決めてほしいかを reason に書きます。たとえば、利用枠が戻るのを待つほうがよいときや、眠っている機械を起こしてもらうほうがよいとき。
@@ -36,13 +37,14 @@ function describeQuota({ windows, credits, asOf }: Quota): object {
 export function chooserPrompt(
   instruction: string, recent: { from: string; text: string }[], models: ModelView[], failures: ReadonlyMap<string, string>,
 ): string {
-  const materials = models.map(({ name, options, description, tools, used, limit, availability, quota }) => ({
+  const materials = models.map(({ name, options, description, tools, reads, used, limit, availability, quota }) => ({
     // 名前は、options.ts の key と同じ付け方。同じ契約のモデルは、回数と枠を分け合う。
     models: options.filter(({ refused }) => refused === null).map(({ model, note, efforts, effort }) => ({
       name: options.length === 1 ? name : model, ...(note !== null && { note }), ...(efforts.length > 0 && { efforts, 初めの段階: effort }),
     })),
     ...(description !== null && { description }),
     tools,
+    見られるもの: ["文字", ...reads.map((kind) => KIND_LABELS[kind])],
     今日の残り回数: Math.max(0, limit - used),
     いまの状態: failures.get(name) ?? (availability.ready ? "呼べる" : availability.reason),
     ...(quota && { 利用枠: describeQuota(quota) }),

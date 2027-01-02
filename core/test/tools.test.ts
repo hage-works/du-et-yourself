@@ -85,7 +85,7 @@ test("モデルが呼んだ道具を動かし、結果を返し、使ったこ�
   const thread = await say(store, "x");
   await until("答え", idle(store, thread));
 
-  assert.deepEqual(seen?.functions.map((spec) => spec.name), ["remember", "recall", "forget", "schedule_add", "schedule_list", "schedule_cancel", "look", "send"]);
+  assert.deepEqual(seen?.functions.map((spec) => spec.name), ["remember", "recall", "forget", "schedule_add", "schedule_list", "schedule_cancel", "read_attachment", "share_file", "look", "send"]);
   assert.match(seen?.systemPrompt ?? "", /^test\n\n道具の使い方[^]*机の使い方\n\n予定の扱い:[^]*\n\n覚えておくことの扱い/);
   const [a, b, wrong, unknown] = outputs;
   assert.ok(a?.ok && a.text.length === 12_000 && /文字を省略/.test(a.text));
@@ -316,7 +316,7 @@ test("設定で、許可の要り方を道具ごとに変えられる。知ら�
   }, desk(), {}, conf({ look: "off", send: "run" }));
   const thread = await say(store, "x");
   await until("答え", idle(store, thread));
-  assert.deepEqual(outputs, ["remember,recall,forget,schedule_add,schedule_list,schedule_cancel,send", "送った: 手紙"]);
+  assert.deepEqual(outputs, ["remember,recall,forget,schedule_add,schedule_list,schedule_cancel,read_attachment,share_file,send", "送った: 手紙"]);
   assert.throws(() => new Toolbox(conf({ throw: "run" }), new Map([["desk", desk()]])), ConfigError);
   assert.throws(() => new Toolbox(config, new Map()), ConfigError);
 });
@@ -330,22 +330,22 @@ test("長い結果は、初めと終わりを残す", () => {
 test("答えている途中に届いた指示は、道具の結果と一緒にモデルに渡す。次の回では繰り返さない", async (t) => {
   const store = await connect(t);
   const prompts: string[] = [];
-  const heard: (string | null)[] = [];
+  const heard: (string | undefined)[] = [];
   let thread = "";
   await start(t, store, async ({ prompt, callTool, incoming }) => {
     prompts.push(prompt);
     await callTool("look", { text: "一" });
-    heard.push(await incoming!());
+    heard.push((await incoming!())?.text);
     await say(store, "やっぱり赤で", thread);
     await callTool("look", { text: "二" });
-    heard.push(await incoming!(), await incoming!());
+    heard.push((await incoming!())?.text, (await incoming!())?.text);
     return answer("塗った");
   });
   thread = await say(store, "塗って");
   await until("終了", async () => (await texts(store, thread, "bot")).length === 1);
   await until("終了", idle(store, thread));
   assert.deepEqual(prompts, ["塗って"]);
-  assert.deepEqual([heard[0], heard[2]], [null, null]);
+  assert.deepEqual([heard[0], heard[2]], [undefined, undefined]);
   assert.match(heard[1]!, /途中で[^]*やっぱり赤で$/);
 });
 

@@ -4,13 +4,14 @@ import { join } from "node:path";
 import { query, type Options, type SDKMessage, type SDKUserMessage, type SessionStore } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "node:crypto";
 import { getLogger } from "@logtape/logtape";
-import type { ModelPlugin, ModelRequest, ModelResult, SharedState } from "@du-et-yourself/core/ports";
+import type { ModelFile, ModelPlugin, ModelRequest, ModelResult, SharedState } from "@du-et-yourself/core/ports";
 import type { Usage } from "@du-et-yourself/core/records";
 import type { Quota } from "@du-et-yourself/core/views";
 import { functionOptions } from "./functions.ts";
-import { Input } from "./input.ts";
+import { contentOf, Input } from "./input.ts";
 import { MODELS, refuse, refusedModels } from "./models.ts";
 import { quotaFrom, toMillis } from "./quota.ts";
+import { FileMarks } from "./file-marks.ts";
 import { WEB_INSTRUCTIONS, webOptions } from "./web.ts";
 
 const log = getLogger(["du-et-yourself", "plugin", "claude-pro"]);
@@ -19,6 +20,8 @@ export type ClaudeOptions = {
   /** claude setup-token で作ったトークン。 */
   oauthToken: string;
   sessions: SessionStore;
+  /** 前に見せたファイル。続きから始めるときに要る。 */
+  file(id: string): Promise<ModelFile | null>;
   /** 最後に届いた枠の残りを置く。どの Pod が答えても、同じ残りを見せる。 */
   shared: Pick<SharedState, "get" | "set">;
   /** テストで差し替える。 */
@@ -26,11 +29,12 @@ export type ClaudeOptions = {
 };
 
 /** Claude Pro の利用枠で、Claude Agent SDK から Claude を呼ぶ。 */
-export function claudePro({ oauthToken, sessions, shared, start = query }: ClaudeOptions): ModelPlugin {
+export function claudePro({ oauthToken, sessions, file, shared, start = query }: ClaudeOptions): ModelPlugin {
   return {
     name: "claude-pro",
     tools: ["web"],
     models: MODELS,
+    reads: async () => ["image", "pdf"],
     refused: () => refusedModels(shared),
     async run(request) {
       const home = await mkdtemp(join(tmpdir(), "dey-claude-"));
@@ -39,12 +43,17 @@ export function claudePro({ oauthToken, sessions, shared, start = query }: Claud
       await mkdir(cwd, { recursive: true });
       const abort = new AbortController();
       const onAbort = () => abort.abort();
-      const input = new Input(request.prompt);
+      const { files = [] } = request;
+      const marks = new FileMarks(sessions, file);
+      marks.know(files);
+      const input = new Input(contentOf(request.prompt, files));
       request.signal.addEventListener("abort", onAbort, { once: true });
       try {
         request.signal.throwIfAborted();
         const messages = start({
-          prompt: request.functions.length > 0 ? input : request.prompt, options: optionsFor(request, oauthToken, sessions, home, cwd, abort, input.say),
+          // ファイルは、発言を 1 つずつ渡す形でだけ見せられる。
+          prompt: request.functions.length + files.length > 0 ? input : request.prompt,
+          options: optionsFor(request, oauthToken, marks, home, cwd, abort, input),
         });
         const result = await collect(messages, request, (quota) => saveQuota(shared, quota), () => input.close());
         if (result.kind === "refused") {
@@ -76,11 +85,10 @@ async function saveQuota(shared: ClaudeOptions["shared"], quota: Quota): Promise
 }
 
 function optionsFor(
-  request: ModelRequest, oauthToken: string, sessions: SessionStore, home: string, cwd: string, abort: AbortController,
-  say: (text: string) => void,
+  request: ModelRequest, oauthToken: string, marks: FileMarks, home: string, cwd: string, abort: AbortController, input: Input,
 ): Options {
   const web = request.tools.includes("web") ? webOptions() : null;
-  const functions = request.functions.length > 0 ? functionOptions(request, say) : null;
+  const functions = request.functions.length > 0 ? functionOptions(request, input, (files) => marks.know(files)) : null;
   return {
     model: request.model,
     ...(request.effort && { effort: request.effort }),
@@ -93,7 +101,7 @@ function optionsFor(
     settingSources: [],
     strictMcpConfig: true,
     includePartialMessages: true,
-    sessionStore: sessions,
+    sessionStore: marks,
     abortController: abort,
     cwd,
     ...(request.resume ? { resume: request.resume.sessionId } : { sessionId: randomUUID() }),
@@ -120,6 +128,7 @@ async function collect(
   let refused = false;
   let mirrorFailed = false;
   let wrote = false;
+  const cut: (Usage | null)[] = [];
   let result: Extract<SDKMessage, { type: "result" }> | undefined;
   try {
     for await (const message of messages) {
@@ -143,6 +152,9 @@ async function collect(
       } else if (message.type === "system" && message.subtype === "mirror_error") {
         mirrorFailed = true;
         log.warn("セッションの写しが欠けました。次は保存済みの会話から作り直します");
+      } else if (message.type === "result" && (message.terminal_reason === "aborted_tools" || message.terminal_reason === "aborted_streaming") && !request.signal.aborted) {
+        // PDF を見せるために切り上げた番の終わり（functions.ts）。次の番が続く。
+        cut.push(usageOf(message.usage));
       } else if (message.type === "result") {
         result = message;
         onResult();
@@ -158,7 +170,7 @@ async function collect(
   }
   if (!result) throw new Error("Claude Code が結果を返さずに終わりました");
 
-  const usage = usageOf(result.usage);
+  const usage = [...cut, usageOf(result.usage)].reduce(addUsage, null);
   const costUsd = costSince(result.total_cost_usd, request.resume?.costUsd);
   if (result.subtype === "success" && !result.is_error) {
     return {
@@ -179,6 +191,14 @@ async function collect(
 /** 再開したセッションの金額は前回までの累計を含むので、差を取る。 */
 function costSince(total: number, before = 0): number {
   return total >= before ? total - before : total;
+}
+
+function addUsage(a: Usage | null, b: Usage | null): Usage | null {
+  if (!a || !b) return a ?? b;
+  return {
+    inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens,
+    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens, cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+  };
 }
 
 function usageOf(usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }): Usage | null {

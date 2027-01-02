@@ -251,6 +251,9 @@ importers:
       '@du-et-yourself/plugin-sheets':
         specifier: workspace:*
         version: link:../plugins/sheets
+      '@du-et-yourself/plugin-slack':
+        specifier: workspace:*
+        version: link:../plugins/slack
       '@du-et-yourself/plugin-ssh':
         specifier: workspace:*
         version: link:../plugins/ssh
@@ -427,6 +430,19 @@ importers:
       '@logtape/logtape':
         specifier: 'catalog:'
         version: 2.4.3
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  plugins/slack:
+    dependencies:
+      '@du-et-yourself/core':
+        specifier: workspace:*
+        version: link:../../core
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

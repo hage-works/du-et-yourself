@@ -1,8 +1,8 @@
 import { getLogger } from "@logtape/logtape";
-import { createClient } from "redis";
+import { createClient, RESP_TYPES } from "redis";
 import type { ChannelView, Draft, MessageView, StepView, TextDelta, ThreadState, ThreadView } from "../views.ts";
-import type { SharedState } from "../ports.ts";
-import type { Memory, Message, NewRecord, Schedule, StoredRecord, TableName, Tables, Thread, Watch } from "../records.ts";
+import type { BlobStore, SharedState } from "../ports.ts";
+import type { Memory, Message, NewRecord, Schedule, StoredFile, StoredRecord, TableName, Tables, Thread, Watch } from "../records.ts";
 import { keysFor, type Keys } from "./keys.ts";
 import { Search } from "../search.ts";
 import * as scripts from "./scripts.ts";
@@ -80,6 +80,10 @@ function indexOf(record: NewRecord): IndexEntry[] {
       const { owner, state, startedAt, nextAt } = record.data;
       return [{ key: `watches:${owner}`, ...(state !== "ended" && { score: startedAt }) }, { key: "due:watches", ...(nextAt !== null && { score: nextAt }) }];
     }
+    case "files": {
+      const { state, createdAt, nextAt } = record.data;
+      return [{ key: "files", ...(state !== "gone" && { score: createdAt }) }, { key: "due:files", ...(nextAt !== null && { score: nextAt }) }];
+    }
     case "tasks":
     case "llm_calls":
     case "approvals":
@@ -96,7 +100,18 @@ function laneOf(record: NewRecord): { thread?: string; waitingUntil?: number; qu
   return { thread: threadId, ...(state === "waiting" && { waitingUntil: expiresAt }) };
 }
 
-function encode(records: NewRecord[]): string {
+type Announce = { routes: readonly string[]; afterMs: number };
+
+/**
+ * 利用者に知らせるかもしれない記録。本当に知らせるかと、その文は、送る前に notices.ts が決める。
+ * starting は、Bot を始めるメッセージの ID。始まったことは知らせず、終わったときに知らせる。
+ */
+function isNoteworthy(record: NewRecord, starting: string): boolean {
+  if (record.table === "approvals") return record.data.state === "waiting";
+  return record.table === "messages" && record.id !== starting && ["bot", "notice", "event"].includes(record.data.role);
+}
+
+function encode(records: NewRecord[], { routes, afterMs }: Announce, starting = ""): string {
   return JSON.stringify(
     records.map((record) => ({
       table: record.table,
@@ -104,6 +119,7 @@ function encode(records: NewRecord[]): string {
       json: JSON.stringify(record.data),
       index: indexOf(record),
       ...laneOf(record),
+      ...(routes.length > 0 && isNoteworthy(record, starting) && { notify: routes, notifyAfter: afterMs }),
     })),
   );
 }
@@ -113,6 +129,7 @@ export class RedisStore {
   private readonly client: RedisClient;
   private readonly durability: RedisClient;
   private readonly subscriber: RedisClient;
+  private announcing: Announce = { routes: [], afterMs: 0 };
 
   private constructor(client: RedisClient, durability: RedisClient, subscriber: RedisClient, prefix: string) {
     this.client = client;
@@ -195,6 +212,11 @@ export class RedisStore {
     return this.getMany("watches", await this.client.zRange(this.keys.watches(owner), 0, -1));
   }
 
+  /** 消えていないファイルを、古い順に返す。 */
+  async listFiles(): Promise<{ id: string; data: StoredFile }[]> {
+    return this.getMany("files", await this.client.zRange(this.keys.files, 0, -1));
+  }
+
   /**
    * 会話の記録から、言葉（termsOf で分けたもの）を含む発言を、新しい会話から順に探す。
    * timeoutMs で打ち切る。complete が偽なら、古い会話を見ていない。
@@ -272,13 +294,13 @@ export class RedisStore {
     threadId: string, messageId: string, records: NewRecord[], answering = "", unchanged?: RecordVersion,
   ): Promise<"accepted" | "duplicate" | "conflict"> {
     const create = records.some((record) => record.table === "threads") ? 1 : 0;
-    const reply = await this.script(scripts.SUBMIT, this.keys.prefix, threadId, messageId, encode(records), create, answering, unchanged ? `${unchanged.table}:${unchanged.id}` : "", unchanged?.version ?? "");
+    const reply = await this.script(scripts.SUBMIT, this.keys.prefix, threadId, messageId, encode(records, this.announcing, messageId), create, answering, unchanged ? `${unchanged.table}:${unchanged.id}` : "", unchanged?.version ?? "");
     return reply === 1 ? "accepted" : reply === 0 ? "duplicate" : "conflict";
   }
 
   /** 会話とチャンネルを、指示なしで作る。同じ ID の記録がどれか 1 つでもあれば、何もせず false。 */
   async create(records: NewRecord[]): Promise<boolean> {
-    return (await this.script(scripts.CREATE, this.keys.prefix, encode(records))) === 1;
+    return (await this.script(scripts.CREATE, this.keys.prefix, encode(records, this.announcing))) === 1;
   }
 
   /** work を false にすると、チャンネルのスレッドは取らない。maxWork は、全部の Pod で同時に進めるスレッドの数の上限。 */
@@ -322,27 +344,27 @@ export class RedisStore {
 
   /** タスクを持っていない Pod が書く。ほかの Pod が同時に書くことのない記録だけに使う。 */
   async write(records: NewRecord[]): Promise<void> {
-    if (records.length > 0) await this.script(scripts.WRITE, this.keys.prefix, encode(records));
+    if (records.length > 0) await this.script(scripts.WRITE, this.keys.prefix, encode(records, this.announcing));
   }
 
   /** その記録が、読んだときの版のままなら書く。変わっていたら、何もせず false。 */
   async writeIf({ table, id, version }: RecordVersion, records: NewRecord[]): Promise<boolean> {
-    return (await this.script(scripts.WRITE_IF, this.keys.prefix, `${table}:${id}`, version, encode(records))) === 1;
+    return (await this.script(scripts.WRITE_IF, this.keys.prefix, `${table}:${id}`, version, encode(records, this.announcing))) === 1;
   }
 
-  /** 時刻の来た予定か見張りを 1 つ取る。againMs の間は、どの Pod も同じものを取らない。 */
-  async takeDue<T extends "schedules" | "watches">(table: T, againMs: number): Promise<(RecordVersion & { data: Tables[T] }) | null> {
+  /** 時刻の来た予定、見張り、消すファイルを 1 つ取る。againMs の間は、どの Pod も同じものを取らない。 */
+  async takeDue<T extends "schedules" | "watches" | "files">(table: T, againMs: number): Promise<(RecordVersion & { data: Tables[T] }) | null> {
     const reply = (await this.script(scripts.TAKE_DUE, this.keys.prefix, table, againMs)) as [string, string, string] | null;
     return reply && { table, id: reply[0], version: reply[1], data: JSON.parse(reply[2]) as Tables[T] };
   }
 
   async writeAs(claim: Claim, records: NewRecord[]): Promise<void> {
-    await this.fenced(scripts.WRITE_FENCED, claim, encode(records));
+    await this.fenced(scripts.WRITE_FENCED, claim, encode(records, this.announcing));
   }
 
   /** unheard を真にすると、添えたメッセージを、次に答える回にもう一度添える。 */
   async finish(claim: Claim, records: NewRecord[], unheard = false): Promise<void> {
-    await this.fenced(scripts.FINISH, claim, encode(records), unheard ? 1 : 0);
+    await this.fenced(scripts.FINISH, claim, encode(records, this.announcing), unheard ? 1 : 0);
   }
 
   /** stopped は、止めるものがあれば true。dropped は、始める前に取り消した指示。 */
@@ -436,6 +458,22 @@ export class RedisStore {
     return () => this.subscriber.unsubscribe(name, listener);
   }
 
+  // 知らせ
+
+  /** これから書く記録のうち、利用者に知らせるかもしれないものを、routes の道の列にも並べる。 */
+  announce(routes: readonly string[], afterMs: number): void {
+    this.announcing = { routes, afterMs };
+  }
+
+  /** 送る時刻の来た知らせを取る。戻り値は、元になった記録（表:ID）。 */
+  async takeNotices(route: string, againMs: number, count: number): Promise<string[]> {
+    return (await this.script(scripts.TAKE_NOTICES, this.keys.prefix, route, againMs, count)) as string[];
+  }
+
+  async dropNotices(route: string, notices: string[]): Promise<void> {
+    await this.client.zRem(this.keys.notices(route), notices);
+  }
+
   // 本体への書き出し
 
   async leadOutbox(owner: string, leaseMs: number): Promise<boolean> {
@@ -510,6 +548,13 @@ export class RedisStore {
   async loadSession(key: string): Promise<string[]> {
     return this.client.lRange(this.keys.session(key), 0, -1);
   }
+
+  /** ファイルの中身を Redis に置く。 */
+  readonly blobs: BlobStore = {
+    put: async (name, bytes) => void (await this.client.set(this.keys.blob(name), Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))),
+    get: async (name) => this.client.withTypeMapping({ [RESP_TYPES.BLOB_STRING]: Buffer }).get(this.keys.blob(name)),
+    delete: async (names) => void (await this.client.unlink(names.map((name) => this.keys.blob(name)))),
+  };
 
   /** プラグインが Pod の間で共有する、期限付きの値。 */
   readonly shared: SharedState = {

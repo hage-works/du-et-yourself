@@ -4,7 +4,7 @@ import { eq, safeRandomUUID, useLiveQuery } from "@tanstack/react-db";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { ModelChoice } from "@du-et-yourself/core/records";
+import type { FileRef, ModelChoice } from "@du-et-yourself/core/records";
 import type { ChannelView, MessageView, ModelView, ThreadView } from "@du-et-yourself/core/views";
 import { reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
@@ -13,12 +13,17 @@ import { timeOf } from "../lib/clock.ts";
 import { effortLabel, usualOf, useModels } from "../lib/models.ts";
 import { channels, drafts, loaded, messages, openThread, outgoing, resend, send, steps, stop, threads, type Outgoing } from "../lib/replica.ts";
 import { timelineOf } from "../lib/steps.ts";
+import { FileList } from "./attachments.tsx";
+import { useViewing } from "../lib/viewing.ts";
 import { ChannelTools } from "./channel.tsx";
 import { Composer } from "./composer.tsx";
 import { ModelPicker, nameOf as nameOfChoice } from "./model-picker.tsx";
 import { Markdown } from "./markdown.tsx";
 import { Approval, Steps } from "./steps.tsx";
 import { STATE_LABELS, ThreadState } from "./thread-state.tsx";
+
+/** 1 つの発言に付けられる数。Orchestrator の決まりに合わせる。 */
+const MAX_FILES = 10;
 
 export function Conversation() {
   const threadId = usePathname().split("/")[2];
@@ -39,6 +44,7 @@ export function Missing({ what = "会話" }: { what?: string }) {
 /** channel があれば、そのチャンネルの司令役との会話。スレッドの動きと報告も、ここに出す。 */
 export function Thread({ threadId, channel }: { threadId: string; channel?: ChannelView }) {
   useEffect(() => void openThread(threadId), [threadId]);
+  useViewing(threadId);
 
   const { data: thread } = useLiveQuery({
     query: (q) => q.from({ thread: threads }).where(({ thread }) => eq(thread.id, threadId)).findOne(),
@@ -95,13 +101,13 @@ export function Thread({ threadId, channel }: { threadId: string; channel?: Chan
     ?? asPerson(recorded.findLast((message) => message.choice !== undefined)?.choice)
     ?? sending.at(-1)?.choice
     ?? (bot ? usualOf(bot) : null);
-  const unanswered = thread?.state === "idle" && sending.length === 0 ? unansweredText(recorded) : null;
-  const ask = (text: string) => {
-    if (choice) send({ id: safeRandomUUID(), threadId, start: null, text, choice });
+  const unanswered = thread?.state === "idle" && sending.length === 0 ? unansweredOf(recorded) : null;
+  const ask = (text: string, files: FileRef[]) => {
+    if (choice) send({ id: safeRandomUUID(), threadId, start: null, text, files, choice });
   };
-  const startThread = (text: string) => {
+  const startThread = (text: string, files: FileRef[]) => {
     const worker = bots.find(({ id }) => id === channel?.workBotId);
-    if (channel && worker) send({ id: safeRandomUUID(), threadId: safeRandomUUID(), start: { channelId: channel.id }, text, choice: picked ?? usualOf(worker) });
+    if (channel && worker) send({ id: safeRandomUUID(), threadId: safeRandomUUID(), start: { channelId: channel.id }, text, files, choice: picked ?? usualOf(worker) });
   };
   const work = channel ? siblings.filter(({ role }) => role === "work") : [];
   const asked = waitingSteps.flatMap((step) => {
@@ -116,7 +122,7 @@ export function Thread({ threadId, channel }: { threadId: string; channel?: Chan
       <header>
         <Link href="/" className="back">一覧</Link>
         {!channel && parent && <Link href={`/channel/${parent.id}`} className="parent">{parent.name}</Link>}
-        <h1>{channel?.name ?? thread?.title ?? sending[0]?.text ?? ""}</h1>
+        <h1>{channel?.name ?? thread?.title ?? (sending[0]?.text || sending[0]?.files[0]?.name) ?? ""}</h1>
         <span className="meta">{botName}</span>
       </header>
       {channel && <ChannelTools channel={channel} />}
@@ -154,7 +160,7 @@ export function Thread({ threadId, channel }: { threadId: string; channel?: Chan
         )}
         {unanswered !== null && choice && (
           <div className="stop">
-            <button type="button" onClick={() => ask(unanswered)}>同じ指示を{nameOfChoice(models, choice)}に送る</button>
+            <button type="button" onClick={() => ask(unanswered.text, unanswered.files)}>同じ指示を{nameOfChoice(models, choice)}に送る</button>
           </div>
         )}
         <Composer
@@ -162,6 +168,7 @@ export function Thread({ threadId, channel }: { threadId: string; channel?: Chan
           // 最初の指示が記録されるまで、続きの指示を受け付ける会話がない。
           disabled={!thread || !choice}
           onSend={ask}
+          reader={bot && choice ? { bot: bot.name, placesFiles: bot.placesFiles, choice, models } : null}
           {...(channel && { another: { label: "スレッドで始める", onSend: startThread } })}
         >
           {choice && <ModelPicker models={models} choice={choice} onChange={setPicked} />}
@@ -196,15 +203,16 @@ function StopButton({ threadId, recorded }: { threadId: string; recorded: boolea
 }
 
 /** 最後が答えではなく知らせで終わっていれば、その前の、まだ答えのない指示。 */
-function unansweredText(recorded: MessageView[]): string | null {
+function unansweredOf(recorded: MessageView[]): { text: string; files: FileRef[] } | null {
   if (recorded.at(-1)?.role !== "notice") return null;
   const { taskId } = recorded.at(-1)!;
   // 司令役の説明とスレッドの報告は、答えではない。
   const before = recorded.findLastIndex(({ role, taskId: answered }) => !["user", "lead", "report", "event"].includes(role) && answered !== taskId);
   const asked = recorded.slice(before + 1);
-  const texts = asked.filter((message) => message.role === "user").map((message) => message.text);
-  if (texts.length > 0) return texts.join("\n\n");
-  return asked.some(({ role }) => role === "lead" || role === "event") ? "続けてください。" : null;
+  const said = asked.filter((message) => message.role === "user");
+  const files = [...new Map(said.flatMap((message) => message.files ?? []).map((file) => [file.id, file])).values()].slice(0, MAX_FILES);
+  if (said.length > 0) return { text: said.map((message) => message.text).filter((text) => text !== "").join("\n\n"), files };
+  return asked.some(({ role }) => role === "lead" || role === "event") ? { text: "続けてください。", files } : null;
 }
 
 /** 司令役や予定が選んだモデルも、選び直すまでは続けて使う。 */
@@ -221,12 +229,13 @@ function StartedThread({ thread }: { thread: ThreadView }) {
 }
 
 function Message({ message, botName, models }: { message: MessageView; botName: string; models: ModelView[] }) {
-  const { role, text, createdAt, author, answeredBy, report, event, copiedFrom } = message;
+  const { role, text, createdAt, author, answeredBy, report, event, copiedFrom, files } = message;
   if (report) {
     return (
       <li className={`message report ${report.kind}`}>
         <p className="report-title"><Link href={`/chat/${report.threadId}`} prefetch={false}>{report.title}</Link>: {REPORT_LABELS[report.kind]}</p>
         <Markdown text={text} />
+        {files && <FileList files={files} />}
         <span className="meta">{timeOf(createdAt)}</span>
       </li>
     );
@@ -242,7 +251,8 @@ function Message({ message, botName, models }: { message: MessageView; botName: 
   }
   return (
     <li className={`message ${role}`}>
-      {role === "bot" ? <Markdown text={text} /> : <p className="text">{text}</p>}
+      {role === "bot" ? <Markdown text={text} /> : text !== "" && <p className="text">{text}</p>}
+      {files && <FileList files={files} />}
       <span className="meta">
         {role === "bot" && `${botName}・`}
         {role === "lead" && "司令役から・"}
@@ -259,7 +269,8 @@ function Message({ message, botName, models }: { message: MessageView; botName: 
 function OutgoingMessage({ row }: { row: Outgoing }) {
   return (
     <li className="message user sending">
-      <p className="text">{row.text}</p>
+      {row.text !== "" && <p className="text">{row.text}</p>}
+      {row.files.length > 0 && <FileList files={row.files} />}
       {row.error === null ? (
         <span className="meta">送信中</span>
       ) : (

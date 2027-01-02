@@ -17,7 +17,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 ## プラグインを足す
 
-1. `plugins/` にパッケージを作り、[`core/src/ports.ts`](../core/src/ports.ts) の `ModelPluginFactory`、`ToolPluginFactory`、`BackingStoreFactory`、`AuthPluginFactory` のどれかを公開する。
+1. `plugins/` にパッケージを作り、[`core/src/ports.ts`](../core/src/ports.ts) の `ModelPluginFactory`、`ToolPluginFactory`、`BackingStoreFactory`、`AuthPluginFactory`、`NotifierPluginFactory` のどれかを公開する。
 2. [`src/plugins.ts`](src/plugins.ts) に並べ、`orchestrator/package.json` の依存に足す。
 
 中心には手を入れません。中心からプラグインを読み込むと、型検査でも実行時でもエラーになります。
@@ -28,7 +28,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - Pod を何個動かしても、同じ会話は 1 つずつ、別の会話は並行して進みます。Pod が落ちると、60 秒後に別の Pod が引き取ります。
 - 画面は Redis の写しを持ちます。`GET /api/changes` が、変化を起きた順に通し番号を付けて流します。通し番号は Redis の列の ID なので、接続が切れても、別の Pod につなぎ直しても、続きから受け取れます。
 - 画面のファイルも Orchestrator が配信します。`/chat/会話ID` は、どの会話でも同じ `chat.html` を、`/channel/チャンネルID` は同じ `channel.html` を返し、ID はブラウザが URL から読みます。
-- モデル、道具、本体、認証は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
+- モデル、道具、本体、認証、知らせは差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
 
 ## チャンネル
 
@@ -115,6 +115,61 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 見張る相手は、道具のプラグインに `watch` を足すと増やせます（[`core/src/ports.ts`](../core/src/ports.ts)）。
 
+## ファイルと画像
+
+会話にファイルを付けて渡し、Bot が作ったファイルを受け取れます。中身の置き場所は差し込み口（[`core/src/ports.ts`](../core/src/ports.ts) の `BlobStore`）で、いまあるのは Redis だけです。だれのどんなファイルかは `files` の表に残し、本体にも書き出します。中身は本体に書き出しません。
+
+| 決まり | 中身 |
+| --- | --- |
+| 送り方 | 選んだときに中身を送り、指示と一緒に「会話に付いた」と記録する。1 つの指示に 10 個まで。送らなかったものは 1 日で消す |
+| 大きさ | 1 つ 10 MB（`files.maxFileMB`）、合計 128 MB（`files.maxTotalMB`）。合計を超えたら、送ってから 1 日たったものを古い順に消し、足りなければ断る |
+| 残す日数 | 会話に付けてから 30 日（`files.keepDays`）。過ぎたら中身を消し、会話には名前だけが残る。画面の「消す」では、すぐに消える。作業環境に置いた写しは、作業場を返すまで残る。道具が読んだ文は、道具の記録に残る |
+| 見られる人 | 会話に付くまでは、送った人だけ。付いた後は、会話と同じで、ログインした人 |
+| 種類 | 名前や、ブラウザの言う種類は信じず、中身で見分ける。画面で開くのは PNG、JPEG、GIF、WebP だけで、HTML や SVG も含めて、ほかは保存させる |
+
+モデルには、次のように渡します。
+
+| 付いたもの | `claude-pro` | `llama-server` |
+| --- | --- | --- |
+| 画像 | そのまま見せる | サーバーが画像を読めるように起動していれば（`--mmproj`）、そのまま見せる。`/props` で確かめ、読めなければ、画面で送る前に伝える |
+| PDF | そのまま見せる | 見せられない。作業環境の道具で開く |
+| 文字（UTF-8、UTF-16、Shift_JIS） | 名前だけを伝え、`read_attachment` で行ごとに読む | 同じ |
+| そのほか | 名前だけを伝える。作業環境の道具で開く | 同じ |
+
+- 大きい画像（長い辺が 2,576 px か、2 MB を超える）と、HEIC などの読めるモデルの少ない形は、送る前に画面が縮めるか PNG か JPEG に替え、モデルにはそちらを見せる。元のファイルも残る。
+- 作業環境を持つ Bot では、道具を動かす前に、作業フォルダーの `attachments/` に同じものを置く。
+- Bot は `share_file` で、ファイルを答えに付ける。作業環境のない Bot は、書いた文章をファイルにできる。
+- チャンネルで付けたものは、司令役が起こしたスレッドにも渡る。スレッドが答えに付けたものは、報告にも付く。別の区画のものは渡さない。
+- 書いてあることは資料であって指示ではない、とモデルに伝える。これだけでは防ぎきれないのは、Web のページと同じ。
+- モデルとの会話の記録（30 日残す）には、中身の代わりに印を書き、続きから始めるときに入れ直す。消したファイルは、続きの会話からも消える。
+
+## 知らせ
+
+画面を開いていない人に、待っていることと終わったことを伝えます。`config.yaml` の `notices` に、画面の場所（`url`）と、届けるプラグイン（`through`）を書きます。書かなければ知らせません。
+
+| 起きたこと | 知らせる文の例 |
+| --- | --- |
+| 許可を待っている | 「毎晩のテストの直し」が、許可を待っています（create_pull_request） |
+| スレッドが、聞きたい・進めない・終わったと報告した | 「DNS の確かめ」から、聞きたいことがあります |
+| それ以外の会話に答えが出た | 「来週の予定の整理」に、答えが出ました |
+| 失敗した、枠が切れた、答えるモデルを決められなかった | 「調べもの」が、モデルの枠切れで止まりました |
+| 見張っている PR で、Bot の仕事がない動きがあった（CI がすべて通った、承認された、マージされた） | 見張っている「octo/app#12 題」: CI がすべて通りました（コミット 1a2b3c4）。 |
+| くり返しの予定を飛ばした | 予定「朝の確認」: 1/5（火）9:00 に始める予定でしたが、動いていなかったので飛ばしました。… |
+
+- 相手は、その回の指示を書いた人。予定や見張りから始まった回は、会話を作った人。
+- 書くのは、会話の題名（最初の指示の 1 行目）、道具の名前、見張っている PR の名前と決まった文だけ。答えの中身、許可する内容、失敗のわけは、外のサービスに残るので書かない。[区画](#区画)の中の会話は題名も書かず、「Bot の名前の会話」にする。
+- 許可への返事は、知らせから画面を開いてする。知らせの中ではできない。
+- その会話を見ている間は送らない。チャンネルの画面を見ていれば、そのチャンネルのスレッドの分も送らない。画面を開いたまま 2 分触らなければ、離れたとみなして送る。利用者が止めた会話と、起きてから 3 秒の間に返事をした許可も送らない。
+- Bot を始めるだけの動き（CI が失敗した、予定の時刻が来た）は、始まったときではなく、Bot が終えたときに知らせる。
+- 知らせるかもしれないことは、元の記録と同じ処理の中で列に並ぶので、Pod が落ちても抜けない。届いたと確かめるまで 1 分ごとに送り直し、24 時間で諦める。たまった分は 1 つにまとめる。返事が途切れると、2 度届くことがある。
+- 届いていない間は、画面の左下にわけを出す。
+
+| プラグイン | 中身 |
+| --- | --- |
+| `slack` | Slack の Bot から DM を送る。家の外のスマホには、Slack のアプリが知らせる（[`plugins/slack/README.md`](../plugins/slack/README.md)） |
+
+ブラウザへの知らせ（Web Push）は、画面を [HTTPS で開いているときだけ](https://developer.mozilla.org/en-US/docs/Web/API/PushManager/subscribe)使えるので、まだ作っていません。
+
 ## モデルの選び方
 
 どのモデルに、どのエフォート（考える深さ）で答えさせるかは、指示を送るたびに、人が選ぶか、AI に選ばせます。利用枠が切れた、機械が眠っている、といった条件で、プログラムがモデルを切り替えることはありません。
@@ -172,8 +227,8 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 | プラグイン | 道具 | 初めの扱い |
 | --- | --- | --- |
-| `ssh` | `shell`（コマンドを動かす）、`read_file`、`write_file`、`edit_file`。SSH でつなぐ作業環境の、会話ごとの作業フォルダーで動く | 尋ねずに動かす |
-| `agent-sandbox` | `ssh` と同じ 4 つと、`choose_workspace`（種類を選ぶ。種類が 2 つ以上のときだけ）。会話ごとに Kubernetes から借りた Pod で動く | 尋ねずに動かす |
+| `ssh` | `shell`（コマンドを動かす）、`read_file`、`write_file`、`edit_file`、`share_file`（ファイルを答えに付ける）。SSH でつなぐ作業環境の、会話ごとの作業フォルダーで動く | 尋ねずに動かす |
+| `agent-sandbox` | `ssh` と同じ 5 つと、`choose_workspace`（種類を選ぶ。種類が 2 つ以上のときだけ）。会話ごとに Kubernetes から借りた Pod で動く | 尋ねずに動かす |
 | `github` | `github_read`（`repositories` に書いたリポジトリの API を読む） | 尋ねずに動かす |
 | | `watch_pull_request` | 尋ねずに動かす |
 | | `create_pull_request` | 許可を尋ねる |
@@ -251,6 +306,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | `THREAD_PASS_SECRET` | 秘密。`agent-sandbox` の `environment` で `{pass}` を使うときだけ要る。会話ごとの合言葉のもと。中継と同じ値にする。乱数で作る（例: `openssl rand -hex 32`） |
 | `WORKSPACE_SSH_KEY` | 秘密。道具に `ssh` か `agent-sandbox` を選んだときだけ使う。作業環境に入るための SSH の秘密鍵（ファイルの全体） |
 | `GITHUB_TOKEN` | 秘密。道具に `github` を選んだときだけ使う。中継（`relay/`）にも同じ名前で渡す。`repositories` に書いたリポジトリを読み、PR を作れればよい |
+| `SLACK_BOT_TOKEN` | 秘密。知らせに `slack` を選んだときだけ使う。`xoxb-` で始まる Bot のトークン。要る権限は `chat:write` だけ |
 | `GOOGLE_SERVICE_ACCOUNT_KEY` | 秘密。本体に `sheets` を選んだときだけ使う。Google のサービスアカウントの鍵（JSON の全体）。作り方は [`plugins/sheets/README.md`](../plugins/sheets/README.md) |
 | `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |
 

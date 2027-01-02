@@ -316,7 +316,7 @@ test("AI は決めずに人に聞ける。眠っているモデルには判断�
 });
 
 test("枠の残りを、AI が読める形で材料に入れる", () => {
-  const view = { name: "a", options: [{ model: "m", name: "m", note: null, efforts: [], effort: null, refused: null }], description: null, tools: [], used: 0, limit: 1, availability: { ready: true as const } };
+  const view = { name: "a", options: [{ model: "m", name: "m", note: null, efforts: [], effort: null, refused: null }], description: null, tools: [], reads: [], used: 0, limit: 1, availability: { ready: true as const } };
   const prompt = chooserPrompt("A", [], [{
     ...view, quota: { windows: [{ label: "週", usedPercent: 62, resetsAt: Date.now() + 1e6 }, { label: "5 時間", usedPercent: 90, resetsAt: 1 }], credits: null, asOf: 1 },
   }], new Map());

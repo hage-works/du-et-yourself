@@ -37,6 +37,7 @@ async function run(messages: object[], request: { resume?: { sessionId: string; 
     oauthToken: "token",
     shared: request.shared ?? memory(),
     sessions: new InMemorySessionStore(),
+    file: async () => null,
     start: async function* (params) {
       options = params.options;
       yield* messages as SDKMessage[];
