@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { getLogger } from "@logtape/logtape";
 import { parseConfig } from "@du-et-yourself/core/config";
 import { Flusher, restoreIfEmpty } from "@du-et-yourself/core/flusher";
+import { Files } from "@du-et-yourself/core/files";
 import type { PluginContext } from "@du-et-yourself/core/ports";
 import { ModelCatalog } from "@du-et-yourself/core/models";
 import { checkTimeZone } from "@du-et-yourself/core/time";
@@ -34,6 +35,7 @@ const port = Number(env("PORT", "8080"));
 const redisUrl = env("REDIS_URL", "redis://127.0.0.1:6379");
 hideInLogs(URL.parse(redisUrl)?.password);
 const store = await RedisStore.connect(redisUrl);
+const files = new Files(store, config.files);
 const context: PluginContext = {
   // プラグインが環境変数から受け取るのは秘密の値なので、ログに出さない。
   env: (name) => {
@@ -43,6 +45,7 @@ const context: PluginContext = {
   },
   sessions: store,
   shared: store.shared,
+  file: (id) => files.forModel(id),
   busy: async (threadId) => ((await store.viewThreads([threadId]))[0]?.state ?? "idle") !== "idle",
 };
 const auth = createAuth(config, context);
@@ -55,8 +58,8 @@ if (backing) {
 const plugins = createModels(config, context);
 const toolbox = new Toolbox(config, createTools(config, context));
 const models = new ModelCatalog(store, config, plugins, toolbox.standIns());
-const worker = new Worker(store, config, plugins, {}, models, toolbox);
-const rounds = new Rounds(store, config, toolbox);
+const worker = new Worker(store, config, plugins, {}, models, toolbox, files);
+const rounds = new Rounds(store, config, toolbox, {}, files);
 const flusher = backing && new Flusher(store, backing);
 const siteDirectory = process.env.SITE_DIR;
 const handle = createApp({
@@ -65,6 +68,8 @@ const handle = createApp({
   auth,
   models,
   plugins,
+  files,
+  toolbox,
   ...(siteDirectory && { site: await loadSite(siteDirectory) }),
   allowedHosts: env("ALLOWED_HOSTS", `localhost:${port},127.0.0.1:${port}`).split(","),
 });

@@ -1,7 +1,7 @@
 import {
   createCollection, localOnlyCollectionOptions, type Collection, type CollectionConfig, type SyncConfig,
 } from "@tanstack/react-db";
-import type { ModelChoice } from "@du-et-yourself/core/records";
+import type { FileRef, ModelChoice } from "@du-et-yourself/core/records";
 import type { Changes, ChannelView, Draft, MessageView, Snapshot, StepView, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
 import { api, ApiError, reasonOf, type ChannelInput } from "./api.ts";
 import { applyDelta } from "./draft.ts";
@@ -93,6 +93,7 @@ export type Outgoing = {
   /** 新しい会話の最初の指示なら、どこに始めるか。 */
   start: { botId: string } | { channelId: string } | null;
   text: string;
+  files: FileRef[];
   choice: ModelChoice;
   createdAt: number;
   error: string | null;
@@ -191,7 +192,7 @@ export async function openThread(threadId: string, retry = false): Promise<void>
 
 // 画面からの操作
 
-export function send(row: Pick<Outgoing, "id" | "threadId" | "start" | "text" | "choice">): void {
+export function send(row: Pick<Outgoing, "id" | "threadId" | "start" | "text" | "files" | "choice">): void {
   outgoing.insert({ ...row, createdAt: Date.now(), error: null, unanswered: false });
   // 新しい会話には、ほかに取るべきメッセージがない。
   if (row.start !== null) setLoaded({ threadId: row.threadId, state: "ready", error: null });
@@ -205,12 +206,13 @@ export function resend(id: string): void {
 }
 
 async function deliver(id: string): Promise<void> {
-  const { threadId, start, text, choice } = outgoing.get(id)!;
+  const { threadId, start, text, choice, files: attached } = outgoing.get(id)!;
+  const files = attached.map((file) => file.id);
   try {
     applyDetail(
-      start === null ? await api.addMessage(threadId, { id, text, choice })
-        : "botId" in start ? await api.createThread({ threadId, botId: start.botId, id, text, choice })
-        : await api.startThread(start.channelId, { threadId, id, text, choice }),
+      start === null ? await api.addMessage(threadId, { id, text, files, choice })
+        : "botId" in start ? await api.createThread({ threadId, botId: start.botId, id, text, files, choice })
+        : await api.startThread(start.channelId, { threadId, id, text, files, choice }),
     );
     outgoing.delete(id);
   } catch (error) {

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { getLogger } from "@logtape/logtape";
 import { toJSONSchema } from "zod";
-import type { Availability, ModelPlugin, ModelRequest, ModelResult, SessionLog, ToolOutput, ToolSpec } from "@du-et-yourself/core/ports";
-import type { Usage } from "@du-et-yourself/core/records";
+import type { Availability, ModelPlugin, ModelRequest, ModelResult, PluginContext, SessionLog, ToolOutput, ToolSpec } from "@du-et-yourself/core/ports";
+import type { FileKind, Usage } from "@du-et-yourself/core/records";
 import { chat, type ChatMessage, type ToolCall } from "./chat.ts";
+import { contentOf, withImages } from "./images.ts";
 import { fit, totalOf } from "./transcript.ts";
 
 const log = getLogger(["du-et-yourself", "plugin", "llama-server"]);
@@ -14,6 +15,10 @@ export type LlamaServerOptions = {
   apiKey: string;
   /** 道具とのやり取りも含めた会話を、次の指示のために置く。 */
   sessions: SessionLog;
+  /** 画像を見られるかを覚えておく。機械が眠っている間は、確かめられない。 */
+  shared: Pick<PluginContext["shared"], "get" | "set">;
+  /** 前に見せた画像。会話には中身を残さない。 */
+  file: PluginContext["file"];
   /** モデルが一度に読める長さ。llama-server の起動時の値に合わせる。 */
   contextTokens?: number;
   /** つながらないときに見せる文。眠っている機械の起こし方など。 */
@@ -49,7 +54,7 @@ const UNREACHABLE = "LLM のサーバーにつながりません。機械が眠�
 const REFUSED = "機械は起きていますが、LLM のサーバーが動いていません。起きた直後なら、少し待ってください。";
 
 /** llama.cpp の llama-server を呼ぶ。眠る機械の上で動いていることがあるので、つながらないことを失敗と区別して返す。 */
-export function llamaServer({ url, apiKey, sessions, contextTokens = CONTEXT_TOKENS, unreachable = UNREACHABLE, timing }: LlamaServerOptions): ModelPlugin {
+export function llamaServer({ url, apiKey, sessions, shared, file, contextTokens = CONTEXT_TOKENS, unreachable = UNREACHABLE, timing }: LlamaServerOptions): ModelPlugin {
   const { connectMs, loadPollMs, loadMs, watchMs } = { ...TIMING, ...timing };
 
   /** /health は鍵なしで答え、降ろしてあるモデルを載せ直さない。 */
@@ -63,6 +68,17 @@ export function llamaServer({ url, apiKey, sessions, contextTokens = CONTEXT_TOK
     } catch (error) {
       return { reason: codeOf(error) === "ECONNREFUSED" ? REFUSED : unreachable };
     }
+  }
+
+  /** 起動のときに、画像を読むためのファイル（mmproj）を渡されたか。/props も、降ろしてあるモデルを載せ直さない。 */
+  async function reads(): Promise<readonly FileKind[]> {
+    const key = `llama-server:vision:${url}`;
+    const vision = await fetch(`${url}/props`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(connectMs) })
+      .then(async (response) => (response.ok ? ((await response.json()) as { modalities?: { vision?: boolean } }).modalities?.vision === true : null))
+      .catch(() => null);
+    if (vision === null) return (await shared.get(key)) === "yes" ? ["image"] : [];
+    await shared.set(key, vision ? "yes" : "no", SESSION_TTL_SECONDS);
+    return vision ? ["image"] : [];
   }
 
   async function waitUntilReady(signal: AbortSignal): Promise<string | null> {
@@ -81,6 +97,7 @@ export function llamaServer({ url, apiKey, sessions, contextTokens = CONTEXT_TOK
   return {
     name: "llama-server",
     tools: [],
+    reads,
     async check(): Promise<Availability> {
       const state = await health();
       return typeof state === "string" ? { ready: true } : { ready: false, reason: state.reason };
@@ -107,9 +124,10 @@ export function llamaServer({ url, apiKey, sessions, contextTokens = CONTEXT_TOK
         const key = `llama-server:${sessionId}`;
         const saved = request.resume ? await sessions.loadSession(key) : [];
         if (request.resume && saved.length === 0) return { kind: "forgotten" };
-        const added: ChatMessage[] = [{ role: "user", content: request.prompt }];
+        const added: ChatMessage[] = [{ role: "user", content: contentOf(request.prompt, request.files) }];
+        const vision = (await reads()).includes("image");
         const result = await converse(
-          { url, apiKey, request, signal: AbortSignal.any([request.signal, gone.signal]), contextTokens },
+          { url, apiKey, request, expand: (messages) => withImages(messages, vision ? file : async () => null), signal: AbortSignal.any([request.signal, gone.signal]), contextTokens },
           saved.map((json) => JSON.parse(json) as ChatMessage), added,
         );
         if (result.kind !== "answer") return result;
@@ -126,11 +144,19 @@ export function llamaServer({ url, apiKey, sessions, contextTokens = CONTEXT_TOK
   };
 }
 
-type Conversation = { url: string; apiKey: string; request: ModelRequest; signal: AbortSignal; contextTokens: number };
+type Conversation = {
+  url: string;
+  apiKey: string;
+  request: ModelRequest;
+  /** 画像の印を、中身に置き換える。 */
+  expand(messages: ChatMessage[]): Promise<ChatMessage[]>;
+  signal: AbortSignal;
+  contextTokens: number;
+};
 
 /** モデルが道具を呼ばずに答えるまで、呼ばれた道具の結果を渡して続ける。増えたやり取りは added に足す。 */
 async function converse(
-  { url, apiKey, request, signal, contextTokens }: Conversation, before: ChatMessage[], added: ChatMessage[],
+  { url, apiKey, request, expand, signal, contextTokens }: Conversation, before: ChatMessage[], added: ChatMessage[],
 ): Promise<ModelResult> {
   const tools = request.functions.map(describe);
   let usage: Usage | null = null;
@@ -143,10 +169,10 @@ async function converse(
 
   for (;;) {
     const room = (contextTokens - MAX_TOKENS) * charsPerToken - request.systemPrompt.length - JSON.stringify(tools).length;
-    const send = (messages: ChatMessage[]) => {
+    const send = async (messages: ChatMessage[]) => {
       let started = false;
       return chat(url, apiKey, {
-        model: request.model, systemPrompt: request.systemPrompt, messages, tools, maxTokens: MAX_TOKENS, signal,
+        model: request.model, systemPrompt: request.systemPrompt, messages: await expand(messages), tools, maxTokens: MAX_TOKENS, signal,
         onText(text) {
           // 道具を使う前と後の文章が、画面でつながって見えないようにする。
           if (wrote && !started) request.onText("\n\n");
@@ -184,7 +210,9 @@ async function converse(
       }
       if (broken >= MAX_BROKEN_CALLS) return failed("道具に渡す値を、続けて正しく書けませんでした");
       const said = await request.incoming?.();
-      if (said) added.push({ role: "user", content: said });
+      const shown = outputs.flatMap((output) => output?.files ?? []);
+      if (shown.length > 0) added.push({ role: "user", content: contentOf("", shown) });
+      if (said) added.push({ role: "user", content: contentOf(said.text, said.files) });
       continue;
     }
 

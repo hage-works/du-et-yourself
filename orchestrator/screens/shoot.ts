@@ -13,7 +13,7 @@ import type { ModelPlugin } from "@du-et-yourself/core/ports";
 import { RedisStore } from "@du-et-yourself/core/redis/store";
 import { Chrome } from "./chrome.ts";
 import { faults } from "./faults.ts";
-import { config, seed } from "./seed.ts";
+import { chart, config, seed } from "./seed.ts";
 
 /**
  * 書き出した画面（web/out）を本物の Chrome で開き、パソコンとスマホの幅で撮る。中身は作り物（seed.ts）。
@@ -27,6 +27,7 @@ const plugins = new Map<string, ModelPlugin>([
   ["claude", {
     ...model("claude-pro"),
     models: MODELS,
+    reads: async () => ["image", "pdf"],
     refused: async () => ({ "claude-opus-5-5": "この契約では使えません" }),
     quota: async () => ({
       windows: [{ label: "5 時間", usedPercent: 38, resetsAt: Date.now() + 2 * 3_600_000 }, { label: "週", usedPercent: 84, resetsAt: Date.now() + 70 * 3_600_000 }],
@@ -44,7 +45,16 @@ const server = createNodeServer(createApp({
 await new Promise<void>((resolve) => server.listen(port, resolve));
 
 const SIZES = { pc: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } };
-const PAGES: { name: string; path: string; ready: string; then?: string }[] = [
+const DROP = `(() => {
+  const bytes = Uint8Array.from(atob("${chart(1_280, 800).toString("base64")}"), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], "画面の写し.png", { type: "image/png" }));
+  transfer.items.add(new File(["品名,数"], "数え直した表.csv", { type: "text/csv" }));
+  transfer.items.add(new File([new Uint8Array([80, 75, 3, 4, 0, 0])], "発注書.xlsx"));
+  window.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+})()`;
+/** settled は、then の後に、出るのを待つもの。 */
+const PAGES: { name: string; path: string; ready: string; then?: string; settled?: string }[] = [
   { name: "home", path: "/", ready: ".threads a" },
   { name: "home-new", path: "/#new", ready: ".threads a" },
   { name: "channel", path: paths.channel, ready: ".approval.waiting" },
@@ -54,6 +64,10 @@ const PAGES: { name: string; path: string; ready: string; then?: string }[] = [
   { name: "thread-top", path: paths.asking, ready: ".approval.waiting", then: "document.querySelector('.scroller').scrollTop = 0; document.querySelector('.steps details').open = true" },
   // 閉じた一覧は中身が写らないので、開いた形にして撮る。
   { name: "models", path: paths.channel, ready: ".models select", then: "document.querySelectorAll('.models select').forEach((s) => { s.size = s.options.length })" },
+  { name: "files", path: paths.files, ready: ".file.gone" },
+  { name: "files-top", path: paths.files, ready: ".file.gone", then: "document.querySelector('.scroller').scrollTop = 0; document.querySelector('.file button.quiet').click()" },
+  // 画面に落としたときと同じ知らせを送り、本物の置き場所に送らせる。家の LLM を選んでいるので、見られないことも出る。
+  { name: "files-sending", path: paths.files, ready: ".file.gone", then: DROP, settled: ".tray .picture img" },
   { name: "working", path: paths.working, ready: ".steps" },
   { name: "memory", path: "/memory", ready: ".memories li" },
   { name: "schedule", path: "/schedule", ready: ".memories li" },
@@ -71,11 +85,15 @@ const problems: string[] = [];
 try {
   for (const [size, { width, height }] of Object.entries(SIZES)) {
     for (const scheme of ["light", "dark"] as const) {
-      for (const { name, path, ready, then } of PAGES) {
-        if (scheme === "dark" && !["channel", "approval", "memory", "schedule"].includes(name)) continue;
+      for (const { name, path, ready, then, settled } of PAGES) {
+        if (scheme === "dark" && !["channel", "approval", "memory", "schedule", "files", "files-sending"].includes(name)) continue;
         await chrome.resize(width, height, scheme, size === "phone");
         await chrome.open(origin + path, ready);
         if (then) await chrome.evaluate(then);
+        for (let tries = 0; settled && !(await chrome.evaluate(`document.querySelector(${JSON.stringify(settled)}) !== null`)); tries++) {
+          if (tries > 50) throw new Error(`${name} に、${settled} が出ません`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
         await new Promise((resolve) => setTimeout(resolve, 300));
         // 画像はだれでも見られる場所に置く。作り物でない住所が写るなら、撮らずに止める。
         const real = /\b\d{1,3}(\.\d{1,3}){3}\b|[\w.-]+@[\w-]+\.\w+|https?:\/\/(?!github\.com\/octo\/)\S+/.exec(await chrome.evaluate("document.body.innerText"));

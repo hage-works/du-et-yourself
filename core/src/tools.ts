@@ -3,6 +3,7 @@ import type { BotConfig, Config } from "./config.ts";
 import { idFrom, newId } from "./id.ts";
 import { MEMORY_TOOLS, personOf } from "./memory.ts";
 import { SCHEDULE_TOOLS } from "./schedules.ts";
+import { FILE_TOOLS, type Attachments } from "./files.ts";
 import type { Approval, PluginTool, Tool, ToolOutput, ToolPlugin, ToolSpec } from "./ports.ts";
 import type { ModelPick, NewRecord, StepState, TaskStep } from "./records.ts";
 import { LostLeaseError, type Claim, type RedisStore } from "./redis/store.ts";
@@ -30,8 +31,8 @@ export const TOOL_INSTRUCTIONS = `道具の使い方:
 - 失敗したら、返ってきた文を読んで原因を直す。していないこと、確かめていないことを、したと書かない。
 - 最後の答えには、何をしたか、どう確かめたか、残っていることを書く。`;
 
-/** 中心が持つ道具の名前（channels.ts、memory.ts、schedules.ts）。プラグインの道具には付けられない。 */
-const RESERVED = ["start_thread", "send_to_thread", "stop_thread", "read_thread", "report", ...MEMORY_TOOLS, ...SCHEDULE_TOOLS];
+/** 中心が持つ道具の名前（channels.ts、memory.ts、schedules.ts、files.ts）。プラグインの道具には付けられない。 */
+const RESERVED = ["start_thread", "send_to_thread", "stop_thread", "read_thread", "report", ...MEMORY_TOOLS, ...SCHEDULE_TOOLS, ...FILE_TOOLS];
 
 /** Bot が使える道具 1 つ。approval は、設定を当てた後の扱い。 */
 type BotTool = { tool: PluginTool; approval: Approval; toolset: string };
@@ -91,6 +92,11 @@ export class Toolbox {
     return tool !== undefined && native.includes(tool);
   }
 
+  /** この Bot に持たせた道具が、会話に付いたファイルを作業環境に置くか。 */
+  placesFiles(bot: BotConfig): boolean {
+    return bot.toolsets.some((name) => this.plugins.get(name)?.placesFiles === true);
+  }
+
   find(bot: BotConfig, name: string): BotTool | undefined {
     return this.toolsOf(bot).get(name);
   }
@@ -133,6 +139,7 @@ export type ToolRunOptions = {
   /** 答えているモデル。許可の後の続きも、同じモデルが答える。 */
   pick: ModelPick;
   signal: AbortSignal;
+  attachments: Attachments;
   /** この会話だけが使える道具。許可は尋ねない。 */
   own?: readonly PluginTool[];
 };
@@ -169,7 +176,7 @@ export class ToolRun {
   }
 
   private async handle(name: string, raw: unknown): Promise<ToolOutput> {
-    const { store, claim, bot, toolbox, pick, signal, own = [] } = this.options;
+    const { store, claim, bot, toolbox, pick, signal, attachments, own = [] } = this.options;
     signal.throwIfAborted();
     if (this.closed !== null) {
       if (++this.ignored >= MAX_IGNORED) this.giveUp.abort();
@@ -197,7 +204,7 @@ export class ToolRun {
     const value = parsed.data as never;
     if (approval === "run") {
       await store.writeAs(claim, [{ table: "task_steps", id, data: step }]);
-      return execute(store, claim, id, step, { tool, toolset }, value, signal);
+      return execute(store, claim, id, step, { tool, toolset }, value, attachments, signal);
     }
 
     const refusal = tool.refuse?.(value) ?? null;
@@ -236,7 +243,7 @@ async function withdrawWaiting(store: RedisStore, threadId: string): Promise<New
 
 /** 道具を動かし、結果を記録して、モデルに渡す長さにして返す。 */
 async function execute(
-  store: RedisStore, claim: Claim, id: string, step: TaskStep, { tool, toolset }: Pick<BotTool, "tool" | "toolset">, input: never, signal: AbortSignal, approved = false,
+  store: RedisStore, claim: Claim, id: string, step: TaskStep, { tool, toolset }: Pick<BotTool, "tool" | "toolset">, input: never, attachments: Attachments, signal: AbortSignal, approved = false,
 ): Promise<ToolOutput> {
   log.info("道具を使います", { tool: tool.name, stepId: id });
   let output: ToolOutput;
@@ -244,6 +251,7 @@ async function execute(
   try {
     output = await tool.run(input, { threadId: claim.threadId, signal, instructions: () => instructionsIn(store, claim.threadId),
       watch: (subject, title, on = true) => setWatch(store, claim, toolset, subject, title, on),
+      files: attachments.list, share: attachments.share,
     });
     state = output.ok ? "done" : "failed";
   } catch (error) {
@@ -257,7 +265,7 @@ async function execute(
   await store.writeAs(claim, [{
     table: "task_steps", id, data: { ...step, state, output: clip(output.text, OUTPUT_CHARS), finishedAt: Date.now() },
   }]);
-  return { ok: output.ok, text: clip(output.text, MODEL_CHARS) };
+  return { ok: output.ok, text: clip(output.text, MODEL_CHARS), ...(output.files && { files: output.files }) };
 }
 
 /** 同じ会話と相手の組は 1 つの記録にする。もう一度始めると、数えた回数も初めに戻る。 */
@@ -286,7 +294,7 @@ const UNKNOWN = "途中で返事が途切れたので、行われたかどうか
  * 動かす前に「動かし始めた」と Redis のディスクに残す。動かしている間に落ちたら、引き取った Pod は動かさず、分からないと伝える。
  */
 export async function carryOut(
-  store: RedisStore, claim: Claim, bot: BotConfig, toolbox: Toolbox, stepId: string, signal: AbortSignal,
+  store: RedisStore, claim: Claim, bot: BotConfig, toolbox: Toolbox, stepId: string, attachments: Attachments, signal: AbortSignal,
 ): Promise<string> {
   const [view] = await store.viewSteps([stepId]);
   if (view?.state === "waiting" && view.approval?.state === "approved") {
@@ -300,7 +308,7 @@ export async function carryOut(
       const started: TaskStep = { ...step, state: "running" };
       await store.writeAs(claim, [{ table: "task_steps", id, data: started }]);
       await store.confirmDurable();
-      await execute(store, claim, id, started, found, parsed.data as never, signal, true);
+      await execute(store, claim, id, started, found, parsed.data as never, attachments, signal, true);
     }
   } else if (view?.state === "running") {
     const { id, approval: _approval, ...step } = view;

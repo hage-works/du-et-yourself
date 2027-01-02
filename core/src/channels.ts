@@ -3,7 +3,7 @@ import { mayRead, type BotConfig, type Config } from "./config.ts";
 import { newId } from "./id.ts";
 import { pickInput, readPick } from "./options.ts";
 import { defineTool, type PluginTool, type ToolOutput } from "./ports.ts";
-import type { Channel, Message, ModelPick, NewRecord, Report, ReportKind, Thread, User } from "./records.ts";
+import type { Channel, FileRef, Message, ModelPick, NewRecord, Report, ReportKind, Thread, User } from "./records.ts";
 import type { Claim, RedisStore } from "./redis/store.ts";
 import { stopThread } from "./stop.ts";
 
@@ -103,7 +103,7 @@ function leadTools({ store, claim, config, bot, context: { id: channelId, channe
     const before = said.filter(({ id }) => !claim.messageIds.includes(id)).slice(count === 0 ? said.length : -count);
     const at = Date.now();
     const copies = [...before, ...now].map(({ id, data }): Message => ({
-      threadId, role: "user", text: data.text, createdAt: at, copiedFrom: id, ...(data.author && { author: data.author }),
+      threadId, role: "user", text: data.text, createdAt: at, copiedFrom: id, ...(data.author && { author: data.author }), ...(data.files && { files: data.files }),
     }));
     const notes: Message[] = text === undefined && copies.length > 0 ? [] : [{ threadId, role: "lead", text: text ?? "続けてください。", createdAt: at }];
     return [...copies, ...notes].map((data, index): NewRecord => ({
@@ -207,15 +207,15 @@ export function reportFrom(text: string, kind: ReportKind): { kind: ReportKind; 
 }
 
 /** チャンネルに出す報告。司令役のモデルは、頼まれていたときだけ呼ぶ。呼ばないときは、次に司令役が答える回に渡す。 */
-export function reportRecord({ channel }: ChannelContext, threadId: string, thread: Thread, report: Report): NewRecord {
+export function reportRecord({ channel }: ChannelContext, threadId: string, thread: Thread, report: Report, files: FileRef[] = []): NewRecord {
   const { kind, summary, at } = report;
   return {
     table: "messages", id: newId(at), deliver: thread.callLead ? "inbox" : "notes",
-    data: { threadId: channel.leadThreadId, role: "report", text: summary, createdAt: at, report: { threadId, title: thread.title, kind } },
+    data: { threadId: channel.leadThreadId, role: "report", text: summary, createdAt: at, report: { threadId, title: thread.title, kind }, ...(files.length > 0 && { files }) },
   };
 }
 
-/** 別の区画のスレッドの報告から、まとめを外す。終わったことだけを、モデルに伝える。 */
+/** 別の区画のスレッドの報告から、まとめとファイルを外す。終わったことだけを、モデルに伝える。 */
 export async function hideOtherAreas(
   store: RedisStore, config: Config, bot: BotConfig, messages: { id: string; data: Message }[],
 ): Promise<{ id: string; data: Message }[]> {
@@ -224,7 +224,8 @@ export async function hideOtherAreas(
     if (!report || !config.bots.some(({ area }) => area !== undefined)) return message;
     const thread = await store.get("threads", report.threadId);
     if (thread && mayRead(config, bot, thread.botId)) return message;
-    return { ...message, data: { ...message.data, text: "（別の区画の作業なので、中身はあなたには渡していません。利用者には見えています）" } };
+    const { files: _files, ...data } = message.data;
+    return { ...message, data: { ...data, text: "（別の区画の作業なので、中身はあなたには渡していません。利用者には見えています）" } };
   }));
 }
 

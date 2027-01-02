@@ -34,9 +34,10 @@ export function NewThread() {
       <Composer
         label="最初の指示"
         disabled={botId === undefined || choice === null}
-        onSend={(text) => {
+        reader={bot && choice ? { bot: bot.name, placesFiles: bot.placesFiles, choice, models } : null}
+        onSend={(text, files) => {
           const threadId = safeRandomUUID();
-          send({ id: safeRandomUUID(), threadId, start: { botId: botId! }, text, choice: choice! });
+          send({ id: safeRandomUUID(), threadId, start: { botId: botId! }, text, files, choice: choice! });
           router.push(`/chat/${threadId}`);
         }}
       >

@@ -23,7 +23,7 @@ async function serve(t: TestContext, reply: (path: string, body: any) => { statu
   const plugin = tavily({ apiKey: "secret", shared, api: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
   const call = (name: string, input: object, { threadId = "t", said = [] as string[] } = {}) => {
     const tool = plugin.tools.find((candidate) => candidate.name === name)!;
-    return tool.run(tool.input.parse(input) as never, { threadId, signal: new AbortController().signal, instructions: async () => said, watch: async () => {} });
+    return tool.run(tool.input.parse(input) as never, { threadId, signal: new AbortController().signal, instructions: async () => said, watch: async () => {}, files: async () => [], share: async () => null });
   };
   return { seen, call };
 }

@@ -1,4 +1,6 @@
+import { crc32, deflateSync } from "node:zlib";
 import type { Config } from "@du-et-yourself/core/config";
+import { DEFAULT_FILE_LIMITS, Files } from "@du-et-yourself/core/files";
 import { newChannel } from "@du-et-yourself/core/channels";
 import { newId } from "@du-et-yourself/core/id";
 import type { Memory, Message, NewRecord, Report, Schedule, TaskStep, Thread } from "@du-et-yourself/core/records";
@@ -16,14 +18,39 @@ export const config: Config = {
   bots: [{ ...bot, id: "secretary", name: "秘書", llm: "claude" }, { ...bot, id: "engineer", name: "エンジニア", llm: "home" }],
   tools: {},
   channels: { lead: "secretary", work: "engineer" },
+  files: DEFAULT_FILE_LIMITS,
   store: { plugin: "none", settings: {} },
   auth: { plugin: "none", settings: {} },
 };
 
 const MINUTE = 60_000;
 
+/** 棒の並んだ絵の PNG。 */
+export function chart(width: number, height: number): Buffer {
+  const rows = Buffer.alloc(height * (width * 3 + 1));
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const column = Math.floor(x / (width / 9));
+      const bar = x % (width / 9) > width / 36 && y > height * (0.25 + 0.6 * Math.abs(Math.sin(column * 1.7))) && y < height * 0.92;
+      (bar ? [[31, 95, 91], [214, 140, 69], [163, 52, 31]][column % 3]! : [246, 244, 238]).forEach((value, at) => { rows[y * (width * 3 + 1) + 1 + x * 3 + at] = value; });
+    }
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2], 8);
+  return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
 /** 戻り値は、撮るページのパス。 */
-export async function seed(store: RedisStore): Promise<{ channel: string; asking: string; working: string; watched: string }> {
+export async function seed(store: RedisStore): Promise<{ channel: string; asking: string; working: string; watched: string; files: string }> {
   const start = Date.now() - 90 * MINUTE;
   const at = (minutes: number) => start + minutes * MINUTE;
   const records: NewRecord[] = [];
@@ -129,9 +156,23 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
   say(tax, "event", 23, "CI が失敗しました（コミット 1a2b3c4）。\n- check（ログは github_read の repos/octo/shop/actions/jobs/34567/logs）", { event: { kind: "watch", id: watch, title: "octo/shop#12 税込みの計算を、合計してから丸める" } });
   say(tax, "bot", 26, "丸めた後の型が合っていなかったので直し、同じブランチに push しました。", { taskId: newId(), answeredBy: local });
   say(tax, "event", 29, "CI がすべて通りました（コミット 5d6e7f8）。", { event: { kind: "watch", id: watch, title: "octo/shop#12 税込みの計算を、合計してから丸める" } });
+  // 付けたファイル。最後の 1 つは、もう消えている。
+  const files = new Files(store);
+  const put = async (name: string, bytes: Uint8Array) => files.add(newId(), name, "", bytes);
+  const list = await put("売り場の写真.png", chart(900, 560));
+  const sheet = await put("在庫の表.csv", Buffer.from("品名,数\nりんご,3\nみかん,10\n"));
+  const old = await put("去年の棚割りと、とても長い名前を付けたファイルが枠からはみ出さないことを確かめるための見本.xlsx", Buffer.from([0x50, 0x4b, 3, 4, 0, 0, 0, 0]));
+  const made = await put("数を直した在庫の表.csv", Buffer.from("品名,数\nりんご,4\nみかん,10\n"));
+  const graph = await put("在庫の推移.png", chart(480, 720));
+  records.push(...(await files.attach([list, sheet, old, made, graph].map(({ id }) => id), "")).records);
+  const filed = threadIn(app.id, "写真と表を見比べて、在庫の数を直す", 60);
+  say(filed, "user", 60, "写真の棚と、表の数が合っているか見て。違っていたら直した表をちょうだい", { files: [list, sheet, old] });
+  say(filed, "bot", 62, "りんごが 1 つ足りなかったので、4 に直しました。ほかは合っています。", { taskId: newId(), answeredBy: claude, files: [made, graph] });
+  say(filed, "user", 63, "", { files: [graph] });
   say(plain, "user", 10, "来週の予定を整理したい");
   say(plain, "bot", 11, "締め切りの近いものから並べましょう。", { answeredBy: { ...claude, chosenBy: "ai", reason: "優先順位の判断が要るため" } });
   await store.write(records);
+  await files.remove(old.id, (await store.get("files", old.id))!);
 
   // 動いているスレッドと、順番を待っているスレッド。
   const submit = (threadId: string, text: string) => {
@@ -144,5 +185,5 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
     table: "task_steps", id: newId(), data: { threadId: working, taskId: claim.taskId, tool: "shell", input: JSON.stringify({ command: "cd shop && EXPLAIN=1 pnpm run bench --filter search" }), state: "running", startedAt: Date.now() },
   }]);
   await submit(update, "配布元が戻ったので、もう一度");
-  return { channel: `/channel/${app.id}`, asking: `/chat/${asking}`, working: `/chat/${working}`, watched: `/chat/${tax}` };
+  return { channel: `/channel/${app.id}`, asking: `/chat/${asking}`, working: `/chat/${working}`, watched: `/chat/${tax}`, files: `/chat/${filed}` };
 }

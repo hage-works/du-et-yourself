@@ -1,5 +1,6 @@
+import { basename } from "node:path";
 import { boolean, int, object, string } from "zod";
-import { defineTool, type PluginTool } from "@du-et-yourself/core/ports";
+import { defineTool, type PluginTool, type ToolContext } from "@du-et-yourself/core/ports";
 import { quote, type Remote } from "./remote.ts";
 
 const DEFAULT_TIMEOUT_SECONDS = 120;
@@ -8,18 +9,53 @@ const MAX_TIMEOUT_SECONDS = 1_800;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const FILE_TIMEOUT_SECONDS = 30;
 const DEFAULT_LINES = 400;
+/** 会話に付いたファイルを置くフォルダー。 */
+const ATTACHMENTS = "attachments";
+/** 答えに付けるために読み出す大きさの上限。付けられる大きさは、受け取った側が決める。 */
+const MAX_SHARED_BYTES = 32 * 1024 * 1024;
+const TRANSFER_TIMEOUT_SECONDS = 120;
 
 /** 作業環境の道具に共通の使い方。中身がいつまで残るかは、場所の用意の仕方で違うので、呼ぶ側が足す。 */
-const GUIDE = `作業環境（shell、read_file、write_file、edit_file）:
+const GUIDE = `作業環境（shell、read_file、write_file、edit_file、share_file）:
 - Linux の機械の中の、この会話だけの作業フォルダーで動く。
 - shell は、呼ぶたびに新しい bash で始まる。cd と変数は次に残らないので、「cd リポジトリ && コマンド」のように続けて書く。
 - 入力を待つコマンド（エディターやページャーなど）は使えない。裏で動かしたものは、コマンドが終わると止まる。
+- 作ったファイルは、share_file で答えに付けるまで、利用者には届かない。利用者が見るか、保存して使うもの（画像、表、文書など）は、できたら付ける。
 - ファイルの一部を直すときは edit_file を使う。直す前に read_file で今の中身を読む。`;
 
 const path = string().min(1).describe("ファイルの場所。作業フォルダーからの相対パスか、絶対パス");
 
 /** SSH でつなぐ作業環境の道具。中には鍵を置かず、つなぐ先の機械をどう囲うかは、ここの外で決める。guide は、作業環境について、モデルに伝えること。 */
 export function desk(remote: Remote, guide: string): { tools: PluginTool[]; guide: string } {
+
+  /** 会話に付いたファイルのうち、まだ置いていないものを置く。機械が替わることがあるので、毎回確かめる。中身を変えていたら、上書きしない。 */
+  async function place({ threadId, signal, files }: ToolContext): Promise<void> {
+    const attached = await files();
+    if (attached.length === 0) return;
+    const listed = await remote.exec({
+      threadId, signal, timeoutSeconds: FILE_TIMEOUT_SECONDS, script: `mkdir -p ${ATTACHMENTS} && ls -A1 --quoting-style=literal ${ATTACHMENTS}`,
+    });
+    const placed = new Set(listed.output.split("\n"));
+    for (const { name, read } of attached) {
+      const bytes = placed.has(name) ? null : await read();
+      if (!bytes) continue;
+      // 途中で切れたものを、全部あるように見せない。
+      const { code, output } = await remote.exec({
+        threadId, signal, timeoutSeconds: TRANSFER_TIMEOUT_SECONDS, stdin: bytes,
+        script: `part=$(mktemp) && cat > "$part" && [ "$(stat -c %s "$part")" -eq ${bytes.length} ] && chmod 644 "$part" && mv -- "$part" ${quote(`${ATTACHMENTS}/${name}`)}`,
+      });
+      if (code !== 0) throw new Error(`会話に付いた ${name} を、作業環境に置けませんでした: ${output}`);
+    }
+  }
+
+  /** どの道具も、会話に付いたファイルを置いてから動かす。 */
+  const placing = (tool: PluginTool): PluginTool => ({
+    ...tool,
+    async run(input, context) {
+      await place(context);
+      return tool.run(input, context);
+    },
+  });
 
   async function readWhole(file: string, threadId: string, signal: AbortSignal): Promise<{ text: string } | { problem: string }> {
     const { code, output, truncated } = await remote.exec({
@@ -109,6 +145,25 @@ export function desk(remote: Remote, guide: string): { tools: PluginTool[]; guid
           return problem === null ? { ok: true, text: `${path} の ${count} か所を置き換えました。` } : { ok: false, text: problem };
         },
       }),
-    ],
+      defineTool({
+        name: "share_file",
+        description: "作業環境のファイルを、この答えに付ける。利用者は、画面で見るか、保存できる。",
+        input: object({ path, name: string().min(1).max(200).optional().describe("利用者に見せる名前。拡張子まで書く。書かなければ、ファイルの名前") }),
+        approval: "run",
+        async run({ path, name = basename(path) }, { threadId, signal, share }) {
+          const file = quote(path);
+          const { code, output } = await remote.exec({
+            threadId, signal, timeoutSeconds: TRANSFER_TIMEOUT_SECONDS, maxBytes: Math.ceil(MAX_SHARED_BYTES / 3) * 4 + 1024,
+            script: [
+              `[ -f ${file} ] || { echo 'ファイルがありません。フォルダーなら、1 つのファイルにまとめてください。'; exit 1; }`,
+              `[ "$(stat -Lc %s -- ${file})" -le ${MAX_SHARED_BYTES} ] || { echo '大きすぎて付けられません。'; exit 1; }`,
+              `base64 -w0 -- ${file}`,
+            ].join("\n"),
+          });
+          const problem = code === 0 ? await share(name, Buffer.from(output, "base64")) : output;
+          return problem === null ? { ok: true, text: `${name} を答えに付けました。` } : { ok: false, text: problem };
+        },
+      }),
+    ].map(placing),
   };
 }

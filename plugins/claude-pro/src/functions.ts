@@ -1,5 +1,6 @@
 import { createSdkMcpServer, tool, type Options } from "@anthropic-ai/claude-agent-sdk";
-import type { ModelRequest } from "@du-et-yourself/core/ports";
+import type { ModelFile, ModelRequest } from "@du-et-yourself/core/ports";
+import { contentOf, type Input } from "./input.ts";
 
 const SERVER = "du";
 
@@ -7,7 +8,7 @@ const SERVER = "du";
 const MAX_TURNS = 200;
 
 /** 中心の道具を、Claude Code に MCP のツールとして渡す。動かすのは、このプロセスの中の callTool。 */
-export function functionOptions({ functions, callTool, incoming }: ModelRequest, say: (text: string) => void): Options {
+export function functionOptions({ functions, callTool, incoming }: ModelRequest, messages: Input, know: (files: readonly ModelFile[]) => void): Options {
   return {
     mcpServers: {
       [SERVER]: createSdkMcpServer({
@@ -16,11 +17,21 @@ export function functionOptions({ functions, callTool, incoming }: ModelRequest,
         alwaysLoad: true,
         tools: functions.map(({ name, description, input }) =>
           tool(name, description, input.shape, async (value) => {
-            const { text } = await callTool(name, value);
+            const { text, files = [] } = await callTool(name, value);
+            know(files);
+            // Claude Code は、道具の結果に入れた PDF も、途中で足した発言の PDF も、モデルに渡さない。いまの番を切り上げて、次の発言として渡す。
+            const papers = files.filter(({ kind }) => kind === "pdf");
+            if (papers.length > 0) {
+              messages.say(contentOf(`これは ${name} で読もうとしたものです。元の指示の続きをしてください。`, papers), "now");
+              return { content: [{ type: "text", text }] };
+            }
             // 結果より先に渡す。後から渡すと、モデルが答えを終えた後に届くことがある。
             const said = await incoming?.();
-            if (said) say(said);
-            return { content: [{ type: "text", text }] };
+            if (said) {
+              know(said.files);
+              messages.say(contentOf(said.text, said.files));
+            }
+            return { content: [{ type: "text", text }, ...files.map(({ type, data }) => ({ type: "image" as const, data, mimeType: type }))] };
           })),
       }),
     },

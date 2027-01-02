@@ -2,9 +2,12 @@ import type { Usage } from "@du-et-yourself/core/records";
 
 /** /v1/chat/completions と受け渡す形。 */
 export type ChatMessage =
-  | { role: "user"; content: string }
+  | { role: "user"; content: string | ContentPart[] }
   | { role: "assistant"; content: string; reasoning_content?: string; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
+
+/** 画像の url には、会話を残す間は「どのファイルか」の印（images.ts）を、送るときは data: で始まる中身を入れる。 */
+export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 

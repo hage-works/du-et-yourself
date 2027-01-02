@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type { ModelRequest, SessionLog } from "@du-et-yourself/core/ports";
 import { channelGuide, channelTools, type Reporting } from "@du-et-yourself/core/channels";
+import { Attachments, fileGuide, Files, fileTools } from "@du-et-yourself/core/files";
 import { newId } from "@du-et-yourself/core/id";
 import { memoriesFor, memoryContext, memoryGuide, memoryTools, type StoredMemory } from "@du-et-yourself/core/memory";
 import { systemPromptOf } from "@du-et-yourself/core/prompt";
@@ -12,6 +13,7 @@ import { Search } from "@du-et-yourself/core/search";
 import type { Channel, Message, NewRecord, Schedule, Thread } from "@du-et-yourself/core/records";
 import type { Claim, RedisStore } from "@du-et-yourself/core/redis/store";
 import { carryOut, Toolbox, ToolRun } from "@du-et-yourself/core/tools";
+import { buildPrompt } from "@du-et-yourself/core/worker";
 import type { StepView } from "@du-et-yourself/core/views";
 import { llamaServer } from "@du-et-yourself/plugin-llama-server/plugin";
 import { startHome } from "../test/home.ts";
@@ -40,6 +42,8 @@ const TIMEOUT_MS = 10 * 60 * 1000;
 function memoryStore() {
   const tables = new Map<string, unknown>();
   const outputs = new Map<string, string>();
+  const contents = new Map<string, Buffer>();
+  const write = async (records: NewRecord[]) => { for (const { table, id, data } of records) tables.set(`${table}:${id}`, data); };
   const viewSteps = async (ids: string[]) => ids.flatMap((id): StepView[] => {
     const step = tables.get(`task_steps:${id}`) as Omit<StepView, "id"> | undefined;
     const approval = tables.get(`approvals:${id}`) as StepView["approval"];
@@ -48,7 +52,14 @@ function memoryStore() {
   const rows = (table: string) => [...tables].filter(([key]) => key.startsWith(`${table}:`)).map(([key, data]) => ({ id: key.slice(table.length + 1), data }));
   const ids = () => [...tables.keys()].filter((key) => key.startsWith("task_steps:")).map((key) => key.slice("task_steps:".length));
   const store = {
-    writeAs: async (_claim: Claim, records: NewRecord[]) => { for (const { table, id, data } of records) tables.set(`${table}:${id}`, data); },
+    write,
+    writeAs: (_claim: Claim, records: NewRecord[]) => write(records),
+    blobs: {
+      put: async (name: string, bytes: Uint8Array) => void contents.set(name, Buffer.from(bytes)),
+      get: async (name: string) => contents.get(name) ?? null,
+      delete: async (names: string[]) => { for (const name of names) contents.delete(name); },
+    },
+    listFiles: async () => rows("files"),
     channelThreads: async (channelId: string, limit: number) => (await rows("threads") as { id: string; data: Thread }[])
       .filter(({ data }) => data.channelId === channelId && data.role === "work").toSorted((a, b) => b.data.createdAt - a.data.createdAt).slice(0, limit)
       .map((row) => ({ ...row, state: rows("messages").some(({ data }) => (data as Message).threadId === row.id) ? "queued" as const : "idle" as const })),
@@ -92,12 +103,15 @@ async function runTask(task: EvalTask): Promise<Result> {
     bot.toolsets.push(...services.tools.map(([name]) => name));
     const toolbox = new Toolbox(home.config, new Map([...home.tools, ...services.tools]));
     const { store, list, rows } = memoryStore();
+    const files = new Files(store);
+    const notes = new Map<string, string>();
+    const shared = { get: async (key: string) => notes.get(key) ?? null, set: async (key: string, value: string) => void notes.set(key, value) };
     const transcripts = new Map<string, string[]>();
     const sessions: SessionLog = {
       appendSession: async (key, entries) => void transcripts.set(key, [...(transcripts.get(key) ?? []), ...entries.map((entry) => entry.json)]),
       loadSession: async (key) => transcripts.get(key) ?? [],
     };
-    const plugin = llamaServer({ url: values.url!.replace(/\/$/, ""), apiKey: apiKey!, sessions });
+    const plugin = llamaServer({ url: values.url!.replace(/\/$/, ""), apiKey: apiKey!, sessions, shared, file: (id) => files.forModel(id) });
     const said = randomUUID();
     const claim: Claim = { threadId: randomUUID(), fence: "1", taskId: randomUUID(), attempt: 1, stopped: false, queue: "front", noteIds: [], messageIds: [said] };
     const signal = AbortSignal.timeout(TIMEOUT_MS);
@@ -113,7 +127,9 @@ async function runTask(task: EvalTask): Promise<Result> {
     const channel: Channel = { name: "octo/app", topic: "octo/app の世話をする。", leadBotId: bot.id, workBotId: bot.id, leadThreadId: claim.threadId, createdAt: now, updatedAt: now };
     const context = task.role && { id: channelId, channel, role: task.role };
     const thread: Thread = { botId: bot.id, title: task.name, createdAt: now, updatedAt: now, ...(task.role && { channelId, role: task.role }) };
-    const messages: { id: string; data: Message }[] = [{ id: said, data: { threadId: claim.threadId, role: "user", text: task.prompt, createdAt: now } }];
+    const attached = await Promise.all((task.files ?? []).map(({ name, text }) => files.add(newId(), name, "", Buffer.from(text))));
+    const messages: { id: string; data: Message }[] = [{ id: said, data: { threadId: claim.threadId, role: "user", text: task.prompt, createdAt: now, ...(attached.length > 0 && { files: attached }) } }];
+    const attachments = new Attachments(files, messages.map(({ data }) => data));
     const past = (task.past ?? []).map(({ title, text, inChannel = false }, index): NewRecord[] => {
       const id = newId(now - 1_000 + index);
       const at = now - 86_400_000 + index;
@@ -134,13 +150,14 @@ async function runTask(task: EvalTask): Promise<Result> {
       ...(context ? channelTools({ store, claim, config: home.config, bot, context, messages, reporting }) : []),
       ...memoryTools({ store, claim, config: home.config, bot, context: memory, messages }),
       ...scheduleTools({ store, claim, config: home.config, bot, context: memory, messages }),
+      ...fileTools({ attachments, reads: await plugin.reads!(), placed: toolbox.placesFiles(bot), sharable: true }),
     ];
     const systemPrompt = systemPromptOf({
-      bot, tools: toolbox.guide(bot), schedules: scheduleGuide(), memory: memoryGuide(await memoriesFor(store, bot, memory)), channel: context ? await channelGuide(store, context) : null,
+      bot, tools: toolbox.guide(bot), schedules: scheduleGuide(), files: fileGuide(toolbox.placesFiles(bot)), memory: memoryGuide(await memoriesFor(store, bot, memory)), channel: context ? await channelGuide(store, context) : null,
     });
 
     const ask = async (prompt: string, resume?: ModelRequest["resume"]) => {
-      const tools = new ToolRun({ store, claim, bot, toolbox, pick: { llm: "home" }, signal, own });
+      const tools = new ToolRun({ store, claim, bot, toolbox, pick: { llm: "home" }, signal, attachments, own });
       const result = await plugin.run({
         threadId: claim.threadId, model: values.model!, systemPrompt, prompt, tools: [],
         functions: [...own, ...toolbox.specs(bot)],
@@ -157,13 +174,13 @@ async function runTask(task: EvalTask): Promise<Result> {
       outputTokens += result.usage?.outputTokens ?? 0;
       return result;
     };
-    let result = await ask(task.prompt);
+    let result = await ask(buildPrompt(messages, [said], false, [], [], attachments));
     if (task.approve) {
       const waiting = await store.waitingStep(claim.threadId);
       if (!waiting?.approval) return { passed: false, reason: "許可を尋ねていない", seconds: (Date.now() - startedAt) / 1000, calls, wrong, outputTokens };
       const { id, approval } = waiting;
       await store.writeAs(claim, [{ table: "approvals", id, data: { ...approval, state: "approved", decidedAt: Date.now() } }]);
-      result = await ask(await carryOut(store, claim, bot, toolbox, id, signal), result.session);
+      result = await ask(await carryOut(store, claim, bot, toolbox, id, attachments, signal), result.session);
     }
     for (const line of [...transcripts.values()].flat()) if (line.includes("渡された値が JSON として読めない")) { calls++; wrong++; }
     const outcome: Outcome = { answer: result.text, steps: await list(), pulls: home.pulls, work: sh(folder), github: sh(home.repository),
@@ -175,6 +192,7 @@ async function runTask(task: EvalTask): Promise<Result> {
       memories: (rows("memories") as StoredMemory[]).map(({ data }) => data).filter(({ forgottenAt }) => forgottenAt === undefined),
       schedules: (await store.listSchedules("")).map(({ data }) => data),
       pages: services.pages,
+      shared: await Promise.all(attachments.shared.map(async ({ id, name }) => ({ name, text: (await files.read(id))!.bytes.toString() }))),
     };
     const reason = task.judge(outcome);
     if (reason !== null) console.error(`--- ${task.name}: ${reason}\n${result.text}\n${outcome.steps.map((step) => `${step.tool} ${step.state} ${step.input.slice(0, 200)}`).join("\n")}`);

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import type { ToolOutput, ToolPlugin } from "@du-et-yourself/core/ports";
+import type { ToolContext, ToolOutput, ToolPlugin } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import factory from "../src/index.ts";
 import { desk as deskOf } from "../src/plugin.ts";
@@ -22,9 +22,9 @@ before(async () => {
 
 after(() => stop());
 
-function call(name: string, input: object, threadId = "t1", signal = new AbortController().signal, plugin = desk): Promise<ToolOutput> {
+function call(name: string, input: object, threadId = "t1", signal = new AbortController().signal, plugin = desk, more: Partial<ToolContext> = {}): Promise<ToolOutput> {
   const tool = plugin.tools.find((candidate) => candidate.name === name)!;
-  return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {} });
+  return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {}, files: async () => [], share: async () => null, ...more });
 }
 
 test("会話ごとの作業フォルダーでコマンドを動かし、終了コードと出力を返す", async () => {
@@ -76,6 +76,33 @@ test("ファイルを書き、読み、一部を直す", async () => {
   assert.match((await call("read_file", { path: "." })).text, /zero/);
 });
 
+test("会話に付いたファイルを、道具を動かす前に置く。置いたものは送り直さず、上書きもしない", async () => {
+  const bytes = Buffer.from(Array.from({ length: 300_000 }, (_, i) => (i * 31) % 256));
+  let sent = 0;
+  const files = async () => [
+    { name: "写真 (2)'s.bin", size: bytes.length, read: async () => { sent++; return bytes; } }, { name: "消えた.txt", size: 1, read: async () => null },
+  ];
+  const run = (command: string) => call("shell", { command }, "t3", undefined, desk, { files });
+  assert.deepEqual(await run("ls attachments"), { ok: true, text: "終了コード: 0\n写真 (2)'s.bin" });
+  assert.deepEqual(await readFile(join(folder, "work/t3/attachments/写真 (2)'s.bin")), bytes);
+  await run("echo 直した > attachments/写真*");
+  assert.match((await run("cat attachments/写真*")).text, /\n直した$/);
+  assert.equal(sent, 1);
+});
+
+test("作業環境のファイルを、中身を変えずに答えに付ける", async () => {
+  const shared: [string, Buffer][] = [];
+  const share = async (name: string, bytes: Uint8Array) => { shared.push([name, Buffer.from(bytes)]); return name === "断る" ? "いっぱいです。" : null; };
+  const give = (input: object) => call("share_file", input, "t4", undefined, desk, { share });
+  await call("shell", { command: "mkdir -p out && head -c 400000 /dev/urandom > 'out/図 1.png'" }, "t4");
+  assert.deepEqual(await give({ path: "out/図 1.png" }), { ok: true, text: "図 1.png を答えに付けました。" });
+  assert.equal(shared[0]![0], "図 1.png");
+  assert.deepEqual(shared[0]![1], await readFile(join(folder, "work/t4/out/図 1.png")));
+  assert.deepEqual(await give({ path: "out/図 1.png", name: "断る" }), { ok: false, text: "いっぱいです。" });
+  assert.match((await give({ path: "out" })).text, /ファイルがありません/);
+  assert.equal(shared.length, 2);
+});
+
 test("違うサーバーと、眠っている相手にはつながず、理由を返す", async () => {
   keygen(join(folder, "other"));
   const other = (await readFile(join(folder, "other.pub"), "utf8")).trim();
@@ -86,7 +113,7 @@ test("違うサーバーと、眠っている相手にはつながず、理由�
 test("設定の書き間違いは、始める前に断る", () => {
   const context = { env: () => "key" } as never;
   const settings = { host: "workspace", user: "mdc", hostKey: "ssh-ed25519 AAAA", workspace: "/workspace" };
-  assert.deepEqual(factory.create(settings, context).tools.map((tool) => tool.name), ["shell", "read_file", "write_file", "edit_file"]);
+  assert.deepEqual(factory.create(settings, context).tools.map((tool) => tool.name), ["shell", "read_file", "write_file", "edit_file", "share_file"]);
   for (const wrong of [{ port: 0 }, { host: "-oProxyCommand=x" }, { user: "-l" }, { workspace: "work" }, { environment: { "A B": "x" } }, { key: "x" }]) {
     assert.throws(() => factory.create({ ...settings, ...wrong }, context), ConfigError, JSON.stringify(wrong));
   }

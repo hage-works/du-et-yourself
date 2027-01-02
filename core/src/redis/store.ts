@@ -1,8 +1,8 @@
 import { getLogger } from "@logtape/logtape";
-import { createClient } from "redis";
+import { createClient, RESP_TYPES } from "redis";
 import type { ChannelView, Draft, MessageView, StepView, TextDelta, ThreadState, ThreadView } from "../views.ts";
-import type { SharedState } from "../ports.ts";
-import type { Memory, Message, NewRecord, Schedule, StoredRecord, TableName, Tables, Thread, Watch } from "../records.ts";
+import type { BlobStore, SharedState } from "../ports.ts";
+import type { Memory, Message, NewRecord, Schedule, StoredFile, StoredRecord, TableName, Tables, Thread, Watch } from "../records.ts";
 import { keysFor, type Keys } from "./keys.ts";
 import { Search } from "../search.ts";
 import * as scripts from "./scripts.ts";
@@ -79,6 +79,10 @@ function indexOf(record: NewRecord): IndexEntry[] {
     case "watches": {
       const { owner, state, startedAt, nextAt } = record.data;
       return [{ key: `watches:${owner}`, ...(state !== "ended" && { score: startedAt }) }, { key: "due:watches", ...(nextAt !== null && { score: nextAt }) }];
+    }
+    case "files": {
+      const { state, createdAt, nextAt } = record.data;
+      return [{ key: "files", ...(state !== "gone" && { score: createdAt }) }, { key: "due:files", ...(nextAt !== null && { score: nextAt }) }];
     }
     case "tasks":
     case "llm_calls":
@@ -193,6 +197,11 @@ export class RedisStore {
   /** 続いている見張りを、始めた順に返す。 */
   async listWatches(owner: string): Promise<{ id: string; data: Watch }[]> {
     return this.getMany("watches", await this.client.zRange(this.keys.watches(owner), 0, -1));
+  }
+
+  /** 消えていないファイルを、古い順に返す。 */
+  async listFiles(): Promise<{ id: string; data: StoredFile }[]> {
+    return this.getMany("files", await this.client.zRange(this.keys.files, 0, -1));
   }
 
   /**
@@ -330,8 +339,8 @@ export class RedisStore {
     return (await this.script(scripts.WRITE_IF, this.keys.prefix, `${table}:${id}`, version, encode(records))) === 1;
   }
 
-  /** 時刻の来た予定か見張りを 1 つ取る。againMs の間は、どの Pod も同じものを取らない。 */
-  async takeDue<T extends "schedules" | "watches">(table: T, againMs: number): Promise<(RecordVersion & { data: Tables[T] }) | null> {
+  /** 時刻の来た予定、見張り、消すファイルを 1 つ取る。againMs の間は、どの Pod も同じものを取らない。 */
+  async takeDue<T extends "schedules" | "watches" | "files">(table: T, againMs: number): Promise<(RecordVersion & { data: Tables[T] }) | null> {
     const reply = (await this.script(scripts.TAKE_DUE, this.keys.prefix, table, againMs)) as [string, string, string] | null;
     return reply && { table, id: reply[0], version: reply[1], data: JSON.parse(reply[2]) as Tables[T] };
   }
@@ -510,6 +519,13 @@ export class RedisStore {
   async loadSession(key: string): Promise<string[]> {
     return this.client.lRange(this.keys.session(key), 0, -1);
   }
+
+  /** ファイルの中身を Redis に置く。 */
+  readonly blobs: BlobStore = {
+    put: async (name, bytes) => void (await this.client.set(this.keys.blob(name), Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))),
+    get: async (name) => this.client.withTypeMapping({ [RESP_TYPES.BLOB_STRING]: Buffer }).get(this.keys.blob(name)),
+    delete: async (names) => void (await this.client.unlink(names.map((name) => this.keys.blob(name)))),
+  };
 
   /** プラグインが Pod の間で共有する、期限付きの値。 */
   readonly shared: SharedState = {

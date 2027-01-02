@@ -5,14 +5,15 @@ import { LostLeaseError } from "./redis/store.ts";
 import { CHOOSER_SYSTEM_PROMPT, chooserPrompt, parseDecision } from "./choice.ts";
 import { channelGuide, channelTools, contextOf, hideOtherAreas, reportFrom, reportRecord, REPORT_LABELS, type ChannelContext, type Reporting } from "./channels.ts";
 import type { BotConfig, Config } from "./config.ts";
+import { Attachments, describeFiles, fileGuide, Files, fileTools, SHARE_TOOL } from "./files.ts";
 import { newId } from "./id.ts";
 import { memoriesFor, memoryContext, memoryGuide, memoryTools } from "./memory.ts";
 import { ModelCatalog } from "./models.ts";
 import { pickByKey, resolve, usual, type Resolved } from "./options.ts";
 import { systemPromptOf } from "./prompt.ts";
 import { scheduleGuide, scheduleTools } from "./schedules.ts";
-import type { ModelPlugin, ModelRequest, ModelResult } from "./ports.ts";
-import type { AnsweredBy, LlmCall, Message, ModelChoice, ModelPick, NewRecord, Task, Thread } from "./records.ts";
+import type { ModelFile, ModelPlugin, ModelRequest, ModelResult } from "./ports.ts";
+import type { AnsweredBy, FileRef, LlmCall, Message, ModelChoice, ModelPick, NewRecord, Task, Thread } from "./records.ts";
 import { today } from "./time.ts";
 import { carryOut, closeInterrupted, describeDecision, Toolbox, ToolRun } from "./tools.ts";
 import type { StepView } from "./views.ts";
@@ -51,6 +52,7 @@ export class Worker {
   private readonly plugins: Map<string, ModelPlugin>;
   private readonly models: ModelCatalog;
   private readonly toolbox: Toolbox;
+  private readonly files: Files;
   private readonly options: WorkerOptions;
   private readonly running = new Map<string, AbortController>();
   private readonly active = new Set<Promise<void>>();
@@ -65,13 +67,14 @@ export class Worker {
   /** plugins は、設定の models の名前から引く。 */
   constructor(
     store: RedisStore, config: Config, plugins: Map<string, ModelPlugin>, options: Partial<WorkerOptions> = {},
-    models = new ModelCatalog(store, config, plugins), toolbox = new Toolbox(config, new Map()),
+    models = new ModelCatalog(store, config, plugins), toolbox = new Toolbox(config, new Map()), files = new Files(store),
   ) {
     this.store = store;
     this.config = config;
     this.plugins = plugins;
     this.models = models;
     this.toolbox = toolbox;
+    this.files = files;
     this.options = { ...DEFAULT_WORKER_OPTIONS, ...options };
   }
 
@@ -160,14 +163,15 @@ export class Worker {
       // 取ってから受け付け開始までの間に押された「停止」を拾う。
       if ((await this.store.renew(claim, this.options.leaseMs)) === "stop") lease.abort.abort("stop");
       const stored = await hideOtherAreas(this.store, this.config, bot, await this.store.listMessages(claim.threadId));
-      const messages = await this.hearDecisions(claim, bot, stored, lease.abort.signal);
-      const answeredBy = await this.decide(claim, bot, messages, lease.abort.signal, calls);
+      const attachments = new Attachments(this.files, stored.map(({ data }) => data));
+      const messages = await this.hearDecisions(claim, bot, stored, attachments, lease.abort.signal);
+      const answeredBy = await this.decide(claim, bot, messages, attachments, lease.abort.signal, calls);
       if (lease.abort.signal.reason === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
       if (lease.abort.signal.aborted) return await this.end(claim, thread, task, "stopped", "停止しました。", [...calls, ...(await this.leaveUndone(claim))]);
       if ("undecided" in answeredBy) {
         return await this.end(claim, thread, task, "undecided", `${answeredBy.undecided}\nモデルを選んで、もう一度送ってください。`, calls);
       }
-      await this.answer(claim, thread, task, bot, messages, answeredBy, lease, calls);
+      await this.answer(claim, thread, task, bot, messages, attachments, answeredBy, lease, calls);
     } finally {
       lease.release();
     }
@@ -177,7 +181,7 @@ export class Worker {
    * 許可への返事を、モデルに渡す文に置き換える。この回に届いた返事なら、許可されたことを先に行う。
    * モデルを呼べない日でも、許可されたことは行われる。
    */
-  private async hearDecisions(claim: Claim, bot: BotConfig, messages: StoredMessage[], signal: AbortSignal): Promise<StoredMessage[]> {
+  private async hearDecisions(claim: Claim, bot: BotConfig, messages: StoredMessage[], attachments: Attachments, signal: AbortSignal): Promise<StoredMessage[]> {
     const heard: StoredMessage[] = [];
     for (const message of messages) {
       const { stepId } = message.data;
@@ -186,7 +190,7 @@ export class Worker {
         continue;
       }
       const text = claim.messageIds.includes(message.id)
-        ? await carryOut(this.store, claim, bot, this.toolbox, stepId, signal)
+        ? await carryOut(this.store, claim, bot, this.toolbox, stepId, attachments, signal)
         : await describeDecision(this.store, stepId);
       heard.push({ ...message, data: { ...message.data, text } });
     }
@@ -226,7 +230,7 @@ export class Worker {
 
   /** どのモデルに答えさせるか。人が指していればそのまま従い、任されていれば AI に聞く。ここに切り替えの規則は置かない。 */
   private async decide(
-    claim: Claim, bot: BotConfig, messages: StoredMessage[], signal: AbortSignal, calls: NewRecord[],
+    claim: Claim, bot: BotConfig, messages: StoredMessage[], attachments: Attachments, signal: AbortSignal, calls: NewRecord[],
   ): Promise<AnsweredBy | { undecided: string }> {
     const choice = claim.messageIds
       .map((id) => messages.find((message) => message.id === id)?.data.choice)
@@ -238,7 +242,7 @@ export class Worker {
     if (choice?.by !== "ai") return choice ? named(choice, choice.by) : named(usual(bot), "default");
 
     const models = await this.models.list();
-    const instruction = buildPrompt(messages, claim.messageIds, false);
+    const instruction = buildPrompt(messages, claim.messageIds, false, [], [], attachments);
     const recent = messages
       .filter(({ id, data }) => !claim.messageIds.includes(id) && data.role !== "notice")
       .slice(-4)
@@ -287,7 +291,7 @@ export class Worker {
   }
 
   private async answer(
-    claim: Claim, thread: Thread, task: Task, bot: BotConfig, messages: StoredMessage[],
+    claim: Claim, thread: Thread, task: Task, bot: BotConfig, messages: StoredMessage[], attachments: Attachments,
     answeredBy: AnsweredBy, lease: Lease, calls: NewRecord[],
   ): Promise<void> {
     const { llm, model, effort } = answeredBy;
@@ -311,24 +315,30 @@ export class Worker {
     const reporting: Reporting = { report: null };
     const memory = memoryContext(thread, messages, claim);
     const remembered = memoryGuide(await memoriesFor(this.store, bot, memory));
+    const placed = this.toolbox.placesFiles(bot);
+    const reads = await this.models.reads(llm);
+    const filesOf = (ids: string[]) => attachments.visible(messages.filter(({ id }) => ids.includes(id)).flatMap(({ data }) => data.files ?? []), reads);
+    const shown = await filesOf(claim.messageIds);
     const own = [
       ...(context ? channelTools({ store: this.store, claim, config: this.config, bot, context, messages, reporting }) : []),
       ...memoryTools({ store: this.store, claim, config: this.config, bot, context: memory, messages }),
       ...scheduleTools({ store: this.store, claim, config: this.config, bot, context: memory, messages }),
+      ...fileTools({ attachments, reads, placed, sharable: this.toolbox.find(bot, SHARE_TOOL) !== undefined }),
     ];
     const guide = context && (await channelGuide(this.store, context));
     const functions = [...own, ...this.toolbox.specs(bot, native)];
     const steps = await this.store.listSteps(claim.threadId);
     const interrupted = closeInterrupted(steps, claim.taskId);
     if (interrupted.length > 0) await this.store.writeAs(claim, interrupted);
-    const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, pick: { llm, model, ...(effort && { effort }) }, signal, own });
+    const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, pick: { llm, model, ...(effort && { effort }) }, signal, attachments, own });
     const request = (from: Thread["resume"]): ModelRequest => ({
       threadId: claim.threadId,
       model,
       ...(effort && { effort }),
-      systemPrompt: systemPromptOf({ bot, tools: this.toolbox.guide(bot, native), schedules: scheduleGuide(), memory: remembered, missing, channel: guide }),
+      systemPrompt: systemPromptOf({ bot, tools: this.toolbox.guide(bot, native), schedules: scheduleGuide(), files: fileGuide(placed), memory: remembered, missing, channel: guide }),
       prompt: (claim.attempt > 1 && steps.some((step) => step.taskId === claim.taskId) ? `${INTERRUPTED}\n\n` : "")
-        + buildPrompt(messages, claim.messageIds, from === undefined, steps, claim.noteIds),
+        + buildPrompt(messages, claim.messageIds, from === undefined, steps, claim.noteIds, attachments, shown),
+      files: shown,
       tools: native,
       functions,
       callTool: tools.call,
@@ -342,7 +352,11 @@ export class Worker {
         }
         await this.store.writeAs(claim, [{ table: "tasks", id: claim.taskId, data: task }]);
         log.info("答えている途中に届いた指示を渡します", { messages: arrived.length });
-        return `${ARRIVED}\n\n${buildPrompt(messages, arrived.map(({ id }) => id), false)}`;
+        attachments.hear(arrived);
+        const ids = arrived.map(({ id }) => id);
+        // 途中で渡せるのは画像まで。PDF は、モデルが道具で読む。
+        const files = (await filesOf(ids)).filter(({ kind }) => kind === "image");
+        return { text: `${ARRIVED}\n\n${buildPrompt(messages, ids, false, [], [], attachments, files)}`, files };
       },
       ...(from && { resume: from }),
       signal: AbortSignal.any([signal, tools.giveUp.signal]),
@@ -357,36 +371,39 @@ export class Worker {
     await text.flush();
     if (signal.reason === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
 
-    const extra = [...calls, callRecord(claim, "conversation", plugin.name, answeredBy, result, startedAt)];
+    const shared = await attachments.settle();
+    const extra = [...calls, ...shared.records, callRecord(claim, "conversation", plugin.name, answeredBy, result, startedAt)];
+    const finish = (next: Thread, state: Exclude<Task["state"], "running">, text: string, by?: AnsweredBy, reportTo?: ReportTo) =>
+      this.end(claim, next, task, state, text, extra, by, reportTo, shared.refs);
     // 許可を待って終わる回は、まだ途中なので報告しない。
     const report = context?.role === "work" && tools.waitingFor === null ? { context, reporting, messages } : undefined;
     if (result.kind === "answer") {
       const { resume: _previous, ...rest } = thread;
       const next = result.session ? { ...rest, resume: { plugin: plugin.name, ...result.session } } : rest;
-      return this.end(claim, next, task, "done", [result.text || waitingText(tools.waitingFor), ...remarks].join("\n\n"), extra, answeredBy, report);
+      return finish(next, "done", [result.text || waitingText(tools.waitingFor), ...remarks].join("\n\n"), answeredBy, report);
     }
-    if (signal.aborted) return this.end(claim, thread, task, "stopped", "停止しました。", extra);
+    if (signal.aborted) return finish(thread, "stopped", "停止しました。");
     // 許可を尋ねた後にモデルが止まっても、尋ねた許可は残っている。続きは保存済みの会話から作り直す。
     if (tools.waitingFor !== null) {
       const { resume: _previous, ...rest } = thread;
-      return this.end(claim, rest, task, "done", waitingText(tools.waitingFor), extra, answeredBy);
+      return finish(rest, "done", waitingText(tools.waitingFor), answeredBy);
     }
     if (tools.giveUp.signal.aborted) {
-      return this.end(claim, thread, task, "failed", `道具を使える回数（${bot.maxSteps} 回）に達しても ${llm} が止まらなかったので、中止しました。`, extra, undefined, report);
+      return finish(thread, "failed", `道具を使える回数（${bot.maxSteps} 回）に達しても ${llm} が止まらなかったので、中止しました。`, undefined, report);
     }
     if (result.kind === "failed") log.error("モデルの呼び出しに失敗しました", { model, reason: result.reason });
     else log.warn("モデルを使えませんでした", { model, reason: reasonOf(result) });
     const why = answeredBy.reason === undefined ? "" : `\nAI が ${llm} を選んだ理由: ${answeredBy.reason}`;
-    return this.end(
-      claim, thread, task, result.kind === "limited" ? "limited" : "failed",
-      (result.kind === "failed" ? `${llm} の呼び出しに失敗しました: ${result.reason}` : reasonOf(result, llm)) + why, extra, undefined, report,
+    return finish(
+      thread, result.kind === "limited" ? "limited" : "failed",
+      (result.kind === "failed" ? `${llm} の呼び出しに失敗しました: ${result.reason}` : reasonOf(result, llm)) + why, undefined, report,
     );
   }
 
   /** 結果のメッセージ、タスクの状態、会話の状態を一度に書き、次の指示へ進める。 */
   private async end(
     claim: Claim, thread: Thread, task: Task, state: Exclude<Task["state"], "running">, text: string, extra: NewRecord[] = [],
-    answeredBy?: AnsweredBy, reportTo?: ReportTo,
+    answeredBy?: AnsweredBy, reportTo?: ReportTo, files: FileRef[] = [],
   ): Promise<void> {
     const now = Date.now();
     const answered = state === "done";
@@ -400,7 +417,7 @@ export class Worker {
       {
         table: "messages",
         id: newId(now),
-        data: { threadId: claim.threadId, role: answered ? "bot" : "notice", text, createdAt: now, taskId: claim.taskId, ...(answeredBy && { answeredBy }) },
+        data: { threadId: claim.threadId, role: answered ? "bot" : "notice", text, createdAt: now, taskId: claim.taskId, ...(answeredBy && { answeredBy }), ...(files.length > 0 && { files }) },
       },
       {
         table: "tasks",
@@ -412,7 +429,7 @@ export class Worker {
         table: "threads", id: claim.threadId,
         data: { ...rest, updatedAt: now, ...(answered && resume && { resume }), ...(report && { lastReport: { ...report, at: now } }) },
       },
-      ...(report ? [reportRecord(context!, claim.threadId, thread, { ...report, at: now })] : []),
+      ...(report ? [reportRecord(context!, claim.threadId, thread, { ...report, at: now }, files)] : []),
     ], !answered);
     log.info("タスクを終えました", { state, durationMs: now - task.startedAt });
   }
@@ -498,14 +515,23 @@ const HISTORY_STEPS = 40;
 const HISTORY_STEP_CHARS = 300;
 
 /** モデルに渡す文章。続きから始められないときは、保存済みの会話を前に付ける。 */
-export function buildPrompt(messages: StoredMessage[], messageIds: string[], withHistory: boolean, steps: StepView[] = [], noteIds: string[] = []): string {
+export function buildPrompt(
+  messages: StoredMessage[], messageIds: string[], withHistory: boolean, steps: StepView[] = [], noteIds: string[] = [],
+  attachments?: Attachments, shown: readonly ModelFile[] = [],
+): string {
   // messageIds は届いた順。messages は時刻の順で、同じ時刻のものは順番が決まらない。
   // 2 人以上が書いた会話では、だれの指示かをモデルにも伝える。
   const shared = new Set(messages.flatMap(({ data }) => (data.role === "user" ? [data.author?.id] : []))).size > 1;
   const nameOf = (data: Message) => (shared && data.author ? data.author.name : null);
+  const visible = new Set(shown.map(({ id }) => id));
+  const filesOf = ({ files }: Message) => (attachments && files ? describeFiles(files, attachments, visible) : null);
   const textOf = (id: string) => {
     const data = messages.find((m) => m.id === id)?.data;
     if (!data) return [];
+    const files = filesOf(data);
+    return [data.text === "" && files ? "（文はなく、ファイルだけが届いた）" : bodyOf(data), ...(files === null ? [] : [`attachments（shown のものは、この発言と一緒に見えている）: ${JSON.stringify(files)}`])].join("\n\n");
+  };
+  const bodyOf = (data: Message): string => {
     if (data.report) return describeReport(data);
     if (data.event) return describeEvent(data);
     if (data.role === "lead") return `司令役から:\n${data.text}`;
@@ -519,7 +545,7 @@ export function buildPrompt(messages: StoredMessage[], messageIds: string[], wit
   ].join("\n\n");
   if (!withHistory) return current;
 
-  const history: { from: string; name?: string; text: string }[] = [];
+  const history: { from: string; name?: string; text: string; attachments?: object[] }[] = [];
   let size = 0;
   for (const { id, data } of messages.toReversed()) {
     if (messageIds.includes(id) || noteIds.includes(id) || data.role === "notice") continue;
@@ -527,7 +553,10 @@ export function buildPrompt(messages: StoredMessage[], messageIds: string[], wit
     if (size > HISTORY_CHARS) break;
     const name = nameOf(data);
     const from = data.role === "bot" ? "you" : ["lead", "report", "event"].includes(data.role) ? data.role : "user";
-    history.unshift({ from, ...(name !== null && { name }), text: data.report ? describeReport(data) : data.event ? describeEvent(data) : data.text });
+    const files = filesOf(data);
+    history.unshift({
+      from, ...(name !== null && { name }), text: data.report ? describeReport(data) : data.event ? describeEvent(data) : data.text, ...(files && { attachments: files }),
+    });
   }
   const used = steps.slice(-HISTORY_STEPS).map(({ tool, input, state }) => ({ tool, input: input.slice(0, HISTORY_STEP_CHARS), state }));
   if (history.length + used.length === 0) return current;

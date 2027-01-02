@@ -2,7 +2,11 @@ import type { ChatMessage } from "./chat.ts";
 
 const DROPPED = "（古い結果なので省きました。要るなら、もう一度確かめてください）";
 
-const sizeOf = (message: ChatMessage) => JSON.stringify(message).length;
+/** 画像 1 枚の長さ。トークンの数は画像の大きさとモデルで変わるので、大きいほうに見積もる。 */
+const IMAGE_CHARS = 6_000;
+
+const sizeOf = (message: ChatMessage) => JSON.stringify(message).length
+  + (Array.isArray(message.content) ? message.content.filter(({ type }) => type === "image_url").length * IMAGE_CHARS : 0);
 
 export const totalOf = (messages: ChatMessage[]) => messages.reduce((sum, message) => sum + sizeOf(message), 0);
 

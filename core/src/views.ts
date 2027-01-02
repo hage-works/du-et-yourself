@@ -1,5 +1,5 @@
 import type { Availability, Tool } from "./ports.ts";
-import type { ApprovalRequest, Channel, Effort, Memory, Message, Report, Schedule, TaskStep, User, Watch } from "./records.ts";
+import type { ApprovalRequest, Channel, FileKind, Effort, Memory, Message, Report, Schedule, TaskStep, User, Watch } from "./records.ts";
 
 /** 画面（web/）と受け渡す形。画面はこれを Redis の写しとして持つ。 */
 
@@ -55,9 +55,9 @@ export type Changes = { channels: ChannelView[]; texts: TextDelta[]; messages: M
 /** 会話を開いたとき、作ったとき、指示や許可を送ったときに返す。送ったときの messages と steps は、送ったことで変わったものだけ。 */
 export type ThreadDetail = { thread: ThreadView; messages: MessageView[]; steps: StepView[] };
 
-/** llm は、選ばずに送ったときに答えるモデル。usualFor は、チャンネルを作るとき、初めに選ばれている役割。 */
+/** llm は、選ばずに送ったときに答えるモデル。usualFor は、チャンネルを作るとき、初めに選ばれている役割。placesFiles は、付いたファイルを作業環境に置いて、道具で開けるか。 */
 /** llm、model、effort は、いつものモデル。 */
-export type BotView = { id: string; name: string; llm: string; model: string; effort: Effort | null; usualFor: ("lead" | "work")[] };
+export type BotView = { id: string; name: string; llm: string; model: string; effort: Effort | null; usualFor: ("lead" | "work")[]; placesFiles: boolean };
 
 /** モデルを選ぶための材料。人には画面で見せ、AI には文章にして渡す。 */
 export type ModelView = {
@@ -76,6 +76,8 @@ export type ModelView = {
   }[];
   description: string | null;
   tools: readonly Tool[];
+  /** 文字のほかに、そのまま見られるもの。 */
+  reads: readonly FileKind[];
   /** 今日呼んだ回数と、その上限。 */
   used: number;
   limit: number;
@@ -83,6 +85,9 @@ export type ModelView = {
   /** 契約の枠の残り。枠のないモデルと、まだ分からないときは null。 */
   quota: Quota | null;
 };
+
+/** ファイルを付けるときの上限。 */
+export type FileLimitsView = { maxFileBytes: number; maxFiles: number; keepDays: number };
 
 export type Status = {
   /** ログインしている人。認証を使わない設定なら null。 */

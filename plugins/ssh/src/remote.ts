@@ -25,7 +25,7 @@ export type RemoteCommand = {
   threadId: string;
   /** 作業フォルダーで動かす bash の文。 */
   script: string;
-  stdin?: string;
+  stdin?: string | Uint8Array;
   timeoutSeconds: number;
   signal: AbortSignal;
   /** 受け取る出力の上限（バイト）。超えたら、初めと終わりを残す。 */
@@ -86,7 +86,7 @@ export class Remote {
   }
 
   /** コマンドの中の記号を、途中のシェルに読ませないために、base64 で渡す。 */
-  private async ssh({ host, port, id = `${host}:${port}` }: Place, script: string, stdin: string, signal: AbortSignal, maxBytes: number) {
+  private async ssh({ host, port, id = `${host}:${port}` }: Place, script: string, stdin: string | Uint8Array, signal: AbortSignal, maxBytes: number) {
     this.arguments ??= this.prepare();
     const encoded = Buffer.from(script).toString("base64");
     const { folder, options, user } = await this.arguments;
