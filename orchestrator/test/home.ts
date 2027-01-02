@@ -65,7 +65,7 @@ tools:
   desk:
     plugin: ssh
     host: 127.0.0.1
-    port: ${sshd.options.port}
+    port: ${sshd.place.port}
     user: ${sshd.options.user}
     hostKey: ${sshd.options.hostKey}
     workspace: ${sshd.options.workspace}

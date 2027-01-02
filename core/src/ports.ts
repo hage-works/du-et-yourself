@@ -66,6 +66,10 @@ export type ToolPlugin = {
   tools: readonly PluginTool[];
   /** 道具の使い方のうち、1 つの道具の説明に収まらないこと。モデルへの指示に足す。 */
   guide?: string;
+  /** 会話が 1 回答え終える直前に呼ぶ。途中の状態を残すなど。利用者に伝えることがあれば、その文を返す。 */
+  settle?(threadId: string): Promise<string | null>;
+  /** Orchestrator が動いている間、裏で続けることを始める。戻り値を呼ぶとやめる。どの Pod でも動く。 */
+  start?(): () => Promise<void>;
 };
 
 export type ModelRequest = {
@@ -161,6 +165,8 @@ export type PluginContext = {
   env(name: string): string;
   sessions: SessionLog;
   shared: SharedState;
+  /** どの Pod かを問わず、その会話が動いているか、順番を待っているか。 */
+  busy(threadId: string): Promise<boolean>;
 };
 
 /**

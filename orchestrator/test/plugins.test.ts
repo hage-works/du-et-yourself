@@ -15,6 +15,7 @@ const context: PluginContext = {
   env: (name) => (name === "GOOGLE_SERVICE_ACCOUNT_KEY" ? serviceAccount : name),
   sessions: { appendSession: async () => {}, loadSession: async () => [] },
   shared: { set: async () => {}, get: async () => null, delete: async () => {}, increment: async () => 1 },
+  busy: async () => false,
 };
 
 function config(model: string, store: Config["store"]): Config {

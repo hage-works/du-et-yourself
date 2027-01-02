@@ -3,6 +3,7 @@ import type {
   AuthPlugin, AuthPluginFactory, BackingStore, BackingStoreFactory, ModelPlugin, ModelPluginFactory, PluginContext, ToolPlugin, ToolPluginFactory,
 } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
+import agentSandbox from "@du-et-yourself/plugin-agent-sandbox";
 import claudePro from "@du-et-yourself/plugin-claude-pro";
 import github from "@du-et-yourself/plugin-github";
 import llamaServer from "@du-et-yourself/plugin-llama-server";
@@ -12,7 +13,7 @@ import ssh from "@du-et-yourself/plugin-ssh";
 
 /** 使えるプラグイン。足すときは、パッケージを作ってここに並べる。どれを使うかは config.yaml で選ぶ。 */
 const MODELS: ModelPluginFactory[] = [claudePro, llamaServer];
-const TOOLS: ToolPluginFactory[] = [ssh, github];
+const TOOLS: ToolPluginFactory[] = [ssh, agentSandbox, github];
 const STORES: BackingStoreFactory[] = [sheets];
 const AUTHS: AuthPluginFactory[] = [password];
 

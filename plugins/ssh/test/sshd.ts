@@ -4,14 +4,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import type { RemoteOptions } from "../src/remote.ts";
+import type { Place, RemoteOptions } from "../src/remote.ts";
 
 /** このプラグインと、これを使うほかのパッケージのテストで使う、作業環境の代わり。 */
 
 export const keygen = (file: string) => execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", file]);
 
 /** 本物の sshd を、自分の権限で、空いているポートに立てる。folder の下の work が、作業フォルダーの置き場所になる。 */
-export async function startSshd(environment: Record<string, string> = {}): Promise<{ folder: string; options: RemoteOptions; stop: () => Promise<void> }> {
+export async function startSshd(environment: Record<string, string> = {}): Promise<{ folder: string; place: Place; options: RemoteOptions; stop: () => Promise<void> }> {
   const folder = await mkdtemp(join(tmpdir(), "dey-sshd-"));
   const at = (name: string) => join(folder, name);
   keygen(at("host"));
@@ -32,11 +32,13 @@ export async function startSshd(environment: Record<string, string> = {}): Promi
     server.stderr.on("data", (data) => { log += data; if (/listening/.test(log)) resolve(); });
     server.on("exit", () => reject(new Error(log)));
   });
+  const place = { host: "127.0.0.1", port };
   return {
     folder,
+    place,
     options: {
-      host: "127.0.0.1", port, user: userInfo().username, hostKey: (await readFile(at("host.pub"), "utf8")).trim(),
-      privateKey: await readFile(at("user"), "utf8"), workspace: at("work"), environment,
+      locate: async () => place, user: userInfo().username, hostKey: (await readFile(at("host.pub"), "utf8")).trim(),
+      privateKey: await readFile(at("user"), "utf8"), workspace: at("work"), environment: () => environment,
     },
     async stop() {
       server.kill();

@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@du-et-yourself/core": "workspace:*",
+    "@du-et-yourself/plugin-agent-sandbox": "workspace:*",
     "@du-et-yourself/plugin-claude-pro": "workspace:*",
     "@du-et-yourself/plugin-github": "workspace:*",
     "@du-et-yourself/plugin-llama-server": "workspace:*",

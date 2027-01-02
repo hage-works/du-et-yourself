@@ -1,0 +1,28 @@
+{
+  "name": "@du-et-yourself/plugin-agent-sandbox",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "check": "tsc",
+    "test": "node --test test/*.test.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@du-et-yourself/core": "workspace:*",
+    "@du-et-yourself/plugin-ssh": "workspace:*",
+    "@kubernetes/client-node": "2.0.3",
+    "@logtape/logtape": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

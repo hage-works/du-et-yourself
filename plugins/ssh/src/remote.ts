@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+/** つなぐ先。id は機械ごとに違う値で、同じ場所に別の機械が来ても、前の接続を使い回さないためのもの。 */
+export type Place = { host: string; port: number; id?: string };
+
 export type RemoteOptions = {
-  host: string;
-  port: number;
+  /** 会話ごとの、つなぐ先。 */
+  locate(threadId: string, signal: AbortSignal): Promise<Place>;
   user: string;
   /** サーバーの公開鍵。「ssh-ed25519 AAAA...」の形。これと違う相手にはつながない。 */
   hostKey: string;
@@ -15,7 +18,7 @@ export type RemoteOptions = {
   /** 会話ごとの作業フォルダーを置く場所。 */
   workspace: string;
   /** コマンドに渡す環境変数。 */
-  environment: Record<string, string>;
+  environment(threadId: string): Record<string, string>;
 };
 
 export type RemoteCommand = {
@@ -27,6 +30,8 @@ export type RemoteCommand = {
   signal: AbortSignal;
   /** 受け取る出力の上限（バイト）。超えたら、初めと終わりを残す。 */
   maxBytes?: number;
+  /** 書かなければ、locate で調べる。 */
+  place?: Place;
 };
 
 export type RemoteResult = { code: number; timedOut: boolean; output: string; truncated: boolean };
@@ -35,6 +40,8 @@ export type RemoteResult = { code: number; timedOut: boolean; output: string; tr
 export class UnreachableError extends Error {}
 
 const MAX_BYTES = 128 * 1024;
+/** どこにいても、同じホスト鍵で照らす。 */
+const HOST_ALIAS = "workspace";
 /** timeout コマンドが、時間切れで止めたときに返す番号。 */
 const TIMED_OUT = 124;
 /** ssh が、つなげなかったときに返す番号。 */
@@ -43,19 +50,20 @@ const SSH_FAILED = 255;
 /** OpenSSH の ssh で、作業環境のコマンドを動かす。つないだ接続は、次のコマンドでも使い回す。 */
 export class Remote {
   private readonly options: RemoteOptions;
-  private arguments: Promise<string[]> | undefined;
+  private arguments: Promise<{ folder: string; options: string[]; user: string }> | undefined;
 
   constructor(options: RemoteOptions) {
     this.options = options;
   }
 
-  async exec({ threadId, script, stdin = "", timeoutSeconds, signal, maxBytes = MAX_BYTES }: RemoteCommand): Promise<RemoteResult> {
+  async exec({ threadId, script, stdin = "", timeoutSeconds, signal, maxBytes = MAX_BYTES, place }: RemoteCommand): Promise<RemoteResult> {
     signal.throwIfAborted();
-    const { workspace, environment } = this.options;
+    const { workspace, environment, locate } = this.options;
+    const target = place ?? (await locate(threadId, signal));
     const id = randomUUID();
     const wrapper = [
       "export LANG=C.UTF-8",
-      ...Object.entries(environment).map(([name, value]) => `export ${name}=${quote(value)}`),
+      ...Object.entries(environment(threadId)).map(([name, value]) => `export ${name}=${quote(value)}`),
       `mkdir -p ${quote(`${workspace}/${threadId}`)} && cd ${quote(`${workspace}/${threadId}`)} || exit 1`,
       // timeout は、自分と子を 1 つのまとまりにする。止めるときと終わったときに、裏で動かしたものも残さない。
       `timeout --kill-after=5 ${timeoutSeconds} bash -c ${quote(script)} <&0 2>&1 &`,
@@ -63,12 +71,12 @@ export class Remote {
       `kill -- -$pid 2>/dev/null; rm -f /tmp/dey-${id}; exit $code`,
     ].join("\n");
     const stopRemote = () => {
-      void this.ssh(`test -f /tmp/dey-${id} && kill -- -$(cat /tmp/dey-${id})`, "", AbortSignal.timeout(15_000), 1024).catch(() => {});
+      void this.ssh(target, `test -f /tmp/dey-${id} && kill -- -$(cat /tmp/dey-${id})`, "", AbortSignal.timeout(15_000), 1024).catch(() => {});
     };
     signal.addEventListener("abort", stopRemote, { once: true });
     try {
       const { code, output, truncated, problem } = await this.ssh(
-        wrapper, stdin, AbortSignal.any([signal, AbortSignal.timeout((timeoutSeconds + 30) * 1000)]), maxBytes,
+        target, wrapper, stdin, AbortSignal.any([signal, AbortSignal.timeout((timeoutSeconds + 30) * 1000)]), maxBytes,
       );
       if (code === SSH_FAILED && problem !== "") throw new UnreachableError(`作業環境につながりません: ${problem}`);
       return { code, output, truncated, timedOut: code === TIMED_OUT };
@@ -78,10 +86,12 @@ export class Remote {
   }
 
   /** コマンドの中の記号を、途中のシェルに読ませないために、base64 で渡す。 */
-  private async ssh(script: string, stdin: string, signal: AbortSignal, maxBytes: number) {
+  private async ssh({ host, port, id = `${host}:${port}` }: Place, script: string, stdin: string, signal: AbortSignal, maxBytes: number) {
     this.arguments ??= this.prepare();
     const encoded = Buffer.from(script).toString("base64");
-    const child = spawn("ssh", [...(await this.arguments), `bash -c "$(echo ${encoded} | base64 -d)"`], {
+    const { folder, options, user } = await this.arguments;
+    const control = join(folder, createHash("sha256").update(id).digest("hex").slice(0, 16));
+    const child = spawn("ssh", [...options, "-o", `ControlPath=${control}`, "-p", String(port), `${user}@${host}`, "--", `bash -c "$(echo ${encoded} | base64 -d)"`], {
       stdio: ["pipe", "pipe", "pipe"], signal, env: { PATH: process.env.PATH },
     });
     const output = new Clipped(maxBytes);
@@ -98,19 +108,19 @@ export class Remote {
     return { code, output: output.toString(), truncated: output.truncated, problem: problem.toString().trim() };
   }
 
-  private async prepare(): Promise<string[]> {
-    const { host, port, user, hostKey, privateKey } = this.options;
+  private async prepare() {
+    const { user, hostKey, privateKey } = this.options;
     const folder = await mkdtemp(join(tmpdir(), "dey-ssh-"));
     const key = join(folder, "key");
     const hosts = join(folder, "known_hosts");
     await writeFile(key, `${privateKey.trim()}\n`, { mode: 0o600 });
-    await writeFile(hosts, `${port === 22 ? host : `[${host}]:${port}`} ${hostKey}\n`);
+    await writeFile(hosts, `${HOST_ALIAS} ${hostKey}\n`);
     const settings = [
       "BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes", `UserKnownHostsFile=${hosts}`, "GlobalKnownHostsFile=/dev/null",
       "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4", "LogLevel=ERROR",
-      "ControlMaster=auto", `ControlPath=${join(folder, "%C")}`, "ControlPersist=60",
+      "ControlMaster=auto", "ControlPersist=60", `HostKeyAlias=${HOST_ALIAS}`,
     ];
-    return ["-F", "/dev/null", "-i", key, "-p", String(port), ...settings.flatMap((setting) => ["-o", setting]), `${user}@${host}`, "--"];
+    return { folder, user, options: ["-F", "/dev/null", "-i", key, ...settings.flatMap((setting) => ["-o", setting])] };
   }
 }
 

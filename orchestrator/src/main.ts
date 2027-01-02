@@ -42,6 +42,7 @@ const context: PluginContext = {
   },
   sessions: store,
   shared: store.shared,
+  busy: async (threadId) => ((await store.viewThreads([threadId]))[0]?.state ?? "idle") !== "idle",
 };
 const auth = createAuth(config, context);
 if (!auth) log.warning("ログインなしで開く設定です。つながる人はだれでも、会話を読み、Bot に指示できます");

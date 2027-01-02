@@ -49,8 +49,13 @@ export type Config = {
   models: Record<string, ModelConfig>;
   /** Bot に持たせる道具。bots の tools に名前を書いた Bot だけが使える。 */
   tools: Record<string, ToolsetConfig>;
-  /** チャンネルを作るときに選ばれている、司令役と、スレッドで作業する Bot。 */
-  channels: { lead: string; work: string };
+  channels: {
+    /** チャンネルを作るときに選ばれている、司令役と、スレッドで作業する Bot。 */
+    lead: string;
+    work: string;
+    /** 全部の Pod で同時に進めるスレッドの数の上限。なければ、Pod の数で決まる。 */
+    parallel?: number;
+  };
   /** 本体。 */
   store: PluginChoice;
   /** 画面と /api を開く人の確かめ方。書き忘れて開けたままにしないよう、none も明示して書かせる。 */
@@ -108,14 +113,16 @@ export function parseConfig(source: string): Config {
   }
 
   const channels = root.channels === undefined ? {} : dict(root.channels, "channels");
-  known(channels, ["lead", "work"], "channels");
+  known(channels, ["lead", "work", "parallel"], "channels");
+  const { parallel } = channels;
+  if (parallel !== undefined && !(Number.isInteger(parallel) && (parallel as number) > 0)) throw new ConfigError("channels.parallel に、1 以上の数を書いてください");
   const botFor = (role: "lead" | "work"): string => {
     const id = channels[role] === undefined ? bots[0]!.id : text(channels[role], `channels.${role}`);
     if (!bots.some((bot) => bot.id === id)) throw new ConfigError(`channels.${role} の ${id} が bots にありません`);
     return id;
   };
 
-  return { bots, models, tools, channels: { lead: botFor("lead"), work: botFor("work") }, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth") };
+  return { bots, models, tools, channels: { lead: botFor("lead"), work: botFor("work"), ...(parallel !== undefined && { parallel: parallel as number }) }, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth") };
 }
 
 function parseTools(raw: unknown, toolsets: string[], path: string): Pick<BotConfig, "tools" | "toolsets"> {

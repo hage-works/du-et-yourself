@@ -38,9 +38,11 @@ type BotTool = { tool: PluginTool; approval: Approval };
 export class Toolbox {
   private readonly tools = new Map<string, Map<string, BotTool>>();
   private readonly guides = new Map<string, string>();
+  private readonly plugins: ReadonlyMap<string, ToolPlugin>;
 
   /** plugins は、設定の tools の名前から引く。設定の書き間違いは、ここで断る。 */
   constructor(config: Config, plugins: ReadonlyMap<string, ToolPlugin>) {
+    this.plugins = plugins;
     for (const [name, { approval }] of Object.entries(config.tools)) {
       const plugin = plugins.get(name);
       if (!plugin) throw new ConfigError(`tools.${name} のプラグインがありません`);
@@ -79,6 +81,25 @@ export class Toolbox {
 
   find(bot: BotConfig, name: string): BotTool | undefined {
     return this.toolsOf(bot).get(name);
+  }
+
+  /** 会話が 1 回答え終える直前に呼ぶ。戻り値は、答えに添えて利用者に伝える文。 */
+  async settle(bot: BotConfig, threadId: string): Promise<string[]> {
+    const remarks = await Promise.all(bot.toolsets.map(async (name) => {
+      try {
+        return (await this.plugins.get(name)?.settle?.(threadId)) ?? null;
+      } catch (error) {
+        log.warn("道具の後片付けに失敗しました", { toolset: name, error });
+        return null;
+      }
+    }));
+    return remarks.filter((remark) => remark !== null);
+  }
+
+  /** 道具のプラグインが裏で続けることを始める。戻り値を呼ぶとやめる。 */
+  start(): () => Promise<void> {
+    const stops = [...this.plugins.values()].flatMap((plugin) => plugin.start?.() ?? []);
+    return async () => void (await Promise.all(stops.map((stop) => stop())));
   }
 
   private toolsOf(bot: BotConfig): Map<string, BotTool> {
