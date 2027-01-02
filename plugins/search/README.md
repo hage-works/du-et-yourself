@@ -11,6 +11,8 @@ tools:
     settings:
       # 並べた順に頼む。
       providers:
+        - name: keenable
+          monthly: 100000
         - name: tavily
           monthly: 1000
 bots:
@@ -24,6 +26,7 @@ bots:
 
 | name | 鍵を入れる環境変数 | 料金のかからない回数 |
 | --- | --- | --- |
+| `keenable` | `KEENABLE_API_KEY` | [月に 100,000 回](https://docs.keenable.ai/pricing) |
 | `tavily` | `TAVILY_API_KEY` | [月に 1,000 回](https://docs.tavily.com/documentation/api-credits) |
 
 - `monthly` は、1 か月に頼む回数の上限です。数は共有の記録に置くので、Pod が替わっても、いくつあっても、1 つに数えます。月の変わり目は UTC です。
@@ -41,10 +44,12 @@ bots:
 - **断られたページは、ほかの経路で読み直しません。** robots.txt（`du-et-yourself` の名前か `*`）と、401 や 403 などの返事に従います。
 - **本文の取り出しは、別の Worker で行います。** 鍵の入った環境変数は渡さず、メモリと時間の上限を超えたら止めます。ページのスクリプトは動かしません。
 
-画面をスクリプトで作るページは、直接読んでも文字がありません。このときだけ、代わりに読める頼み先（`tavily`）に読んでもらい、1 回と数えます。
+画面をスクリプトで作るページは、直接読んでも文字がありません。このときだけ、頼み先に、並べた順に読んでもらい、1 回と数えます。
 
 ## 外へ出るもの
 
-- 検索の言葉が、頼み先に送られます。Tavily の設定の「Allow use of query data」を切ると、[残されず、改善にも使われません](https://help.tavily.com/articles/4205958832-understanding-the-allow-use-of-query-data-setting)。
+- 検索の言葉が、頼み先に送られます。画面をスクリプトで作るページは、URL も送られます。
+  - Keenable は、送られたものを[期限を決めずに残します](https://docs.keenable.ai/data-privacy)。規約では、改良に使うことも認めています。
+  - Tavily は、設定の「Allow use of query data」を切ると、[残されず、改善にも使われません](https://help.tavily.com/articles/4205958832-understanding-the-allow-use-of-query-data-setting)。
 - 読むページの持ち主には、家の IP アドレスと URL が見えます。クッキーは送りません。
 - 検索の言葉に会話の中身を入れることまでは防げません。外へ出したくないものを読める Bot には、Web の道具を持たせません。

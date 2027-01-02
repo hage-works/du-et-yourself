@@ -1,11 +1,13 @@
 import type { ToolPluginFactory } from "@du-et-yourself/core/ports";
 import { ConfigError, dict, known, text } from "@du-et-yourself/core/settings";
 import { search } from "./plugin.ts";
+import { keenable } from "./providers/keenable.ts";
 import { tavily } from "./providers/tavily.ts";
 import type { Provider } from "./search.ts";
 
 /** 頼める先と、その鍵を入れる環境変数。足すときは、providers/ に作ってここに並べる。 */
 const PROVIDERS: Record<string, { key: string; create(options: { apiKey: string; monthly: number }): Provider }> = {
+  keenable: { key: "KEENABLE_API_KEY", create: keenable },
   tavily: { key: "TAVILY_API_KEY", create: tavily },
 };
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
+import { keenable } from "../src/providers/keenable.ts";
 import { tavily } from "../src/providers/tavily.ts";
 import { Search, type Answer, type Found, type Provider, type Store } from "../src/search.ts";
 
@@ -61,9 +62,9 @@ test("同じ検索を繰り返しても、回数は減らない", async () => {
 
 /** サービスの代わりに、決めた返事をする。 */
 async function serve(t: TestContext, reply: (path: string) => { status?: number; body: unknown }) {
-  const seen: { path: string; body: any; authorization: string | undefined }[] = [];
+  const seen: { path: string; body: any; key: unknown }[] = [];
   const server = createServer(async (req, res) => {
-    seen.push({ path: req.url!, body: JSON.parse((await req.toArray()).join("")), authorization: req.headers.authorization });
+    seen.push({ path: req.url!, body: JSON.parse((await req.toArray()).join("")), key: req.headers["x-api-key"] ?? req.headers.authorization });
     const { status = 200, body } = reply(req.url!);
     res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
   });
@@ -77,9 +78,26 @@ test("Tavily に頼み、断りの返事を見分ける", async (t) => {
   const { seen, api } = await serve(t, (path) => ({ status, body: path === "/search" ? { results: [{ ...FOUND[0], score: 0.9 }] } : { results: [], failed_results: [{ error: "timeout" }] } }));
   const service = tavily({ apiKey: "secret", monthly: 1, api });
   assert.deepEqual(await service.search({ query: "天気", period: "week", site: "example.com" }, signal), { ok: true, value: FOUND });
-  assert.deepEqual(seen, [{ path: "/search", authorization: "Bearer secret", body: { query: "天気", max_results: 8, time_range: "week", include_domains: ["example.com"] } }]);
+  assert.deepEqual(seen, [{ path: "/search", key: "Bearer secret", body: { query: "天気", max_results: 8, time_range: "week", include_domains: ["example.com"] } }]);
   assert.deepEqual(await service.read!("https://example.com/", signal), { ok: false, trouble: "failed", detail: "timeout" });
   for (const [code, trouble] of [[432, "spent"], [433, "spent"], [429, "busy"], [401, "key"], [500, "failed"]] as const) {
+    status = code;
+    assert.equal((await service.search({ query: "a" }, signal) as { trouble: string }).trouble, trouble);
+  }
+});
+
+test("Keenable に頼み、断りの返事を見分ける", async (t) => {
+  let status = 200;
+  const page = { title: "題", url: "https://example.com/a", snippet: "本文" };
+  let read: object = { status: "ok", content: "# 本文" };
+  const { seen, api } = await serve(t, (path) => ({ status, body: path === "/v1/search" ? { results: [{ ...page, published_at: "2026-12-30T00:00:00Z" }, page] } : { results: [read] } }));
+  const service = keenable({ apiKey: "secret", monthly: 1, api });
+  assert.deepEqual(await service.search({ query: "天気", period: "week", site: "example.com" }, signal), { ok: true, value: [{ ...FOUND[0]!, content: "（2026-12-30 公開）本文" }, FOUND[0]] });
+  assert.deepEqual(seen, [{ path: "/v1/search", key: "secret", body: { query: "天気", max_results: 8, snippet_max_length: 800, disable_cards: true, published_after: "1w", site: "example.com" } }]);
+  assert.deepEqual(await service.read!("https://example.com/", signal), { ok: true, value: "# 本文" });
+  read = { status: "no_content", error: {} };
+  assert.deepEqual(await service.read!("https://example.com/", signal), { ok: false, trouble: "failed", detail: "no_content" });
+  for (const [code, trouble] of [[402, "spent"], [429, "busy"], [401, "key"], [403, "key"], [500, "failed"]] as const) {
     status = code;
     assert.equal((await service.search({ query: "a" }, signal) as { trouble: string }).trouble, trouble);
   }

@@ -89,8 +89,10 @@ test("検索できない理由を、モデルに分かる文で伝える", async
 });
 
 test("鍵は環境変数から読み、知らない設定は断る", () => {
-  const context = { env: (name: string) => { assert.equal(name, "TAVILY_API_KEY"); return "k"; }, shared: {} } as unknown as PluginContext;
-  assert.equal(factory.create({ providers: [{ name: "tavily", monthly: 1_000 }] }, context).standsInFor, "web");
+  const keys: string[] = [];
+  const context = { env: (name: string) => { keys.push(name); return "k"; }, shared: {} } as unknown as PluginContext;
+  assert.equal(factory.create({ providers: [{ name: "keenable", monthly: 100_000 }, { name: "tavily", monthly: 1_000 }] }, context).standsInFor, "web");
+  assert.deepEqual(keys, ["KEENABLE_API_KEY", "TAVILY_API_KEY"]);
   for (const settings of [
     {}, { providers: [] }, { providers: [{ name: "tavily" }] }, { providers: [{ name: "tavily", monthly: 0 }] }, { providers: [{ name: "toString", monthly: 1 }] },
     { providers: [{ name: "tavily", monthly: 1, key: "x" }] }, { providers: [{ name: "tavily", monthly: 1 }, { name: "tavily", monthly: 1 }] },
