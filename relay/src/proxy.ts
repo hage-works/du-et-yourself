@@ -51,7 +51,10 @@ export function connectHandler({ hosts, resolve = publicAddresses, port = 443, l
       if (head.length > 0) server.write(head);
       server.pipe(client).pipe(server);
     });
-    server.on("error", () => (server.connecting || !client.writable ? client.destroy() : refuse("502 Bad Gateway", `${host} につながりません。`)));
+    server.on("error", (error: NodeJS.ErrnoException & { errors?: Error[] }) => {
+      if (!server.connecting && client.writable) return refuse("502 Bad Gateway", `${host} につながりません（${(error.errors ?? [error]).map(({ message }) => message).join("、")}）。`);
+      client.destroy();
+    });
     client.on("close", () => server.destroy());
   };
 }

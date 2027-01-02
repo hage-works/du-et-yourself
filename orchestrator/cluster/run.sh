@@ -16,6 +16,13 @@ finish() {
     kubectl get events --namespace du-et-yourself-workspaces || true
     kubectl logs --namespace du-et-yourself --selector app.kubernetes.io/name=orchestrator --tail 40 || true
     kubectl logs --namespace du-et-yourself --selector app.kubernetes.io/name=relay --tail 40 || true
+    kubectl exec --namespace du-et-yourself deployment/relay -- node -e '
+      const { lookup } = require("node:dns/promises"), { connect } = require("node:net");
+      lookup("registry.npmjs.org", { all: true }).then((all) => all.forEach(({ address }) => {
+        const at = Date.now(), socket = connect({ host: address, port: 443, timeout: 5000 });
+        const tell = (what) => { console.log(address, what, Date.now() - at); socket.destroy(); };
+        socket.on("connect", () => tell("ok")).on("error", (e) => tell(e.code)).on("timeout", () => tell("timeout"));
+      }))' || true
     kubectl logs --namespace agent-sandbox-system deployment/agent-sandbox-controller --tail 40 || true
   fi
   kind delete cluster --name "${name}" || true
