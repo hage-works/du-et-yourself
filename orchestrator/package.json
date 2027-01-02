@@ -22,6 +22,7 @@
     "@du-et-yourself/plugin-notion": "workspace:*",
     "@du-et-yourself/plugin-password": "workspace:*",
     "@du-et-yourself/plugin-sheets": "workspace:*",
+    "@du-et-yourself/plugin-slack": "workspace:*",
     "@du-et-yourself/plugin-ssh": "workspace:*",
     "@du-et-yourself/plugin-tavily": "workspace:*",
     "@logtape/logtape": "catalog:"

@@ -94,6 +94,8 @@ export type Status = {
   memoryUse: number | null;
   runs: { name: string; used: number; limit: number }[];
   quotas: QuotaView[];
+  /** 知らせが届いていない道と、そのわけ。 */
+  noticeProblems: { plugin: string; reason: string }[];
 };
 
 /**

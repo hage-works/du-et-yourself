@@ -56,6 +56,7 @@ local function write_records(prefix, now, records)
     redis.call('XADD', prefix .. 'outbox', '*', 'table', r.table, 'id', r.id, 'version', version, 'at', now, 'json', r.json)
     mark_waiting(prefix, r)
     if r.table == 'channels' then add_change(prefix, 'type', 'channels', 'id', r.id) end
+    for _, route in ipairs(r.notify or {}) do redis.call('ZADD', prefix .. 'notices:' .. route, now + r.notifyAfter, r.table .. ':' .. r.id) end
     if r.table == 'messages' then add_change(prefix, 'type', 'messages', 'id', r.id) end
     -- 許可は、同じ ID の道具の一部として見せる。
     if r.table == 'task_steps' or r.table == 'approvals' then add_change(prefix, 'type', 'steps', 'id', r.id) end
@@ -229,6 +230,14 @@ if not id then return false end
 redis.call('ZADD', key, now + ARGV[3], id)
 local record = redis.call('HMGET', ARGV[1] .. 'rec:' .. ARGV[2] .. ':' .. id, 'version', 'json')
 return {id, record[1], record[2]}
+`;
+
+/** ARGV: prefix, 知らせる道の名前, 次に取れるまでの時間（ミリ秒）, 数。時刻の来た知らせを取る。届けた後に外さなければ、その時間の後に、また取れる。 */
+export const TAKE_NOTICES = `${WRITE_RECORDS}
+local key, now = ARGV[1] .. 'notices:' .. ARGV[2], now_ms()
+local taken = redis.call('ZRANGEBYSCORE', key, '-inf', now, 'LIMIT', 0, ARGV[4])
+for _, notice in ipairs(taken) do redis.call('ZADD', key, now + ARGV[3], notice) end
+return taken
 `;
 
 /** ARGV: prefix, threadId, fence, 文字, 答えの中での位置。答えの途中経過を足す。 */

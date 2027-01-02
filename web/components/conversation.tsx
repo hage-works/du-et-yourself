@@ -13,6 +13,7 @@ import { timeOf } from "../lib/clock.ts";
 import { effortLabel, usualOf, useModels } from "../lib/models.ts";
 import { channels, drafts, loaded, messages, openThread, outgoing, resend, send, steps, stop, threads, type Outgoing } from "../lib/replica.ts";
 import { timelineOf } from "../lib/steps.ts";
+import { useViewing } from "../lib/viewing.ts";
 import { ChannelTools } from "./channel.tsx";
 import { Composer } from "./composer.tsx";
 import { ModelPicker, nameOf as nameOfChoice } from "./model-picker.tsx";
@@ -39,6 +40,7 @@ export function Missing({ what = "会話" }: { what?: string }) {
 /** channel があれば、そのチャンネルの司令役との会話。スレッドの動きと報告も、ここに出す。 */
 export function Thread({ threadId, channel }: { threadId: string; channel?: ChannelView }) {
   useEffect(() => void openThread(threadId), [threadId]);
+  useViewing(threadId);
 
   const { data: thread } = useLiveQuery({
     query: (q) => q.from({ thread: threads }).where(({ thread }) => eq(thread.id, threadId)).findOne(),

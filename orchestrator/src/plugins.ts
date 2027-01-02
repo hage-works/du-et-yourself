@@ -1,6 +1,7 @@
 import type { Config } from "@du-et-yourself/core/config";
 import type {
-  AuthPlugin, AuthPluginFactory, BackingStore, BackingStoreFactory, ModelPlugin, ModelPluginFactory, PluginContext, ToolPlugin, ToolPluginFactory,
+  AuthPlugin, AuthPluginFactory, BackingStore, BackingStoreFactory, ModelPlugin, ModelPluginFactory, NotifierPlugin, NotifierPluginFactory, PluginContext, ToolPlugin,
+  ToolPluginFactory,
 } from "@du-et-yourself/core/ports";
 import { fillOptions } from "@du-et-yourself/core/options";
 import { ConfigError } from "@du-et-yourself/core/settings";
@@ -11,6 +12,7 @@ import llamaServer from "@du-et-yourself/plugin-llama-server";
 import notion from "@du-et-yourself/plugin-notion";
 import password from "@du-et-yourself/plugin-password";
 import sheets from "@du-et-yourself/plugin-sheets";
+import slack from "@du-et-yourself/plugin-slack";
 import ssh from "@du-et-yourself/plugin-ssh";
 import tavily from "@du-et-yourself/plugin-tavily";
 
@@ -19,6 +21,7 @@ const MODELS: ModelPluginFactory[] = [claudePro, llamaServer];
 const TOOLS: ToolPluginFactory[] = [ssh, agentSandbox, github, notion, tavily];
 const STORES: BackingStoreFactory[] = [sheets];
 const AUTHS: AuthPluginFactory[] = [password];
+const NOTIFIERS: NotifierPluginFactory[] = [slack];
 
 function find<T extends { name: string }>(factories: T[], name: string, path: string, others: string[] = []): T {
   const found = factories.find((factory) => factory.name === name);
@@ -56,4 +59,9 @@ export function createBackingStore({ store }: Config, context: PluginContext): B
 export function createAuth({ auth }: Config, context: PluginContext): AuthPlugin | null {
   if (auth.plugin === "none") return null;
   return find(AUTHS, auth.plugin, "auth.plugin", ["none"]).create(auth.settings, context);
+}
+
+/** 利用者に知らせを届ける道。設定になければ、知らせない。 */
+export function createNotifiers({ notices }: Config, context: PluginContext): NotifierPlugin[] {
+  return (notices?.through ?? []).map(({ plugin, settings }, index) => find(NOTIFIERS, plugin, `notices.through[${index}].plugin`).create(settings, context));
 }

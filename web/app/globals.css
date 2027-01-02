@@ -64,6 +64,8 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .status { padding: 12px 18px; border-top: 1px solid var(--line); font-size: 13px; }
 .status div { display: flex; justify-content: space-between; gap: 12px; }
 .status dt { color: var(--quiet); }
+.status .error { flex-direction: column; gap: 2px; }
+.status .error dt { color: inherit; font-weight: 600; }
 .quota { display: grid; gap: 6px; }
 .quota .quota-head { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; }
 .quota .quota-row { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; }

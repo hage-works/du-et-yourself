@@ -148,7 +148,7 @@ function useStatus(): Status | null {
 }
 
 function StatusPanel({ status }: { status: Status }) {
-  const { runs, backlog, memoryUse, store, user, quotas } = status;
+  const { runs, backlog, memoryUse, store, user, quotas, noticeProblems } = status;
   return (
     <>
       {quotas.map((view) => <QuotaPanel key={view.plugin} view={view} />)}
@@ -165,6 +165,12 @@ function StatusPanel({ status }: { status: Status }) {
             <dd>{backlog.count} 件{backlog.oldestAt !== null && `（${ageOf(backlog.oldestAt)}）`}</dd>
           </div>
         )}
+        {noticeProblems.map(({ plugin, reason }) => (
+          <div key={plugin} className="error">
+            <dt>知らせ（{plugin}）が届いていません</dt>
+            <dd>{reason}</dd>
+          </div>
+        ))}
         {memoryUse !== null && (
           <div>
             <dt>Redis のメモリ</dt>

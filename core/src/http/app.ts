@@ -1,5 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import { mayRead, type Config } from "../config.ts";
+import { noticeProblems, setViewing } from "../notices.ts";
 import type { AuthPlugin, ModelPlugin } from "../ports.ts";
 import { resolve, usual } from "../options.ts";
 import { readQuotas } from "../quotas.ts";
@@ -130,6 +131,11 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
       if (action === undefined && method === "GET") return json(await showThread(thread));
       if (action === "messages" && method === "POST") return json(await addMessage(id, await body(request), user), 202);
       if (action === "stop" && method === "POST") return json({ thread: await stop(id, user) });
+      if (action === "viewing" && method === "POST") {
+        const on = (await body(request)).on === true;
+        await setViewing(store.shared, personOf(user), id, on);
+        return json({ on });
+      }
     } else if (resource === "memories") {
       const memory = ID_PATTERN.test(id) ? await store.get("memories", id) : null;
       // 人の範囲のものは、ほかの人には見せず、あるかどうかも教えない。
@@ -168,7 +174,7 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
 
   async function status(user: User | null): Promise<Status> {
     const day = today();
-    const [backlog, memoryUse, runs, quotas] = await Promise.all([
+    const [backlog, memoryUse, runs, quotas, problems] = await Promise.all([
       store.backlog(),
       store.memoryUse(),
       Promise.all(
@@ -177,8 +183,9 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
         })),
       ),
       readQuotas(plugins),
+      noticeProblems(store.shared, config),
     ]);
-    return { user, store: config.store.plugin, backlog, memoryUse, runs, quotas };
+    return { user, store: config.store.plugin, backlog, memoryUse, runs, quotas, noticeProblems: problems };
   }
 
   async function showThread(thread: ThreadView): Promise<ThreadDetail> {

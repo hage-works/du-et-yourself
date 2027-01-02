@@ -4,6 +4,7 @@ import { parseConfig } from "@du-et-yourself/core/config";
 import { Flusher, restoreIfEmpty } from "@du-et-yourself/core/flusher";
 import type { PluginContext } from "@du-et-yourself/core/ports";
 import { ModelCatalog } from "@du-et-yourself/core/models";
+import { Notices } from "@du-et-yourself/core/notices";
 import { checkTimeZone } from "@du-et-yourself/core/time";
 import { Rounds } from "@du-et-yourself/core/rounds";
 import { Toolbox } from "@du-et-yourself/core/tools";
@@ -13,7 +14,7 @@ import { createNodeServer } from "@du-et-yourself/core/http/node";
 import { loadSite } from "@du-et-yourself/core/http/site";
 import { RedisStore } from "@du-et-yourself/core/redis/store";
 import { configureLogging, hideInLogs } from "./logging.ts";
-import { createAuth, createBackingStore, createModels, createTools } from "./plugins.ts";
+import { createAuth, createBackingStore, createModels, createNotifiers, createTools } from "./plugins.ts";
 
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
@@ -57,6 +58,7 @@ const toolbox = new Toolbox(config, createTools(config, context));
 const models = new ModelCatalog(store, config, plugins, toolbox.standIns());
 const worker = new Worker(store, config, plugins, {}, models, toolbox);
 const rounds = new Rounds(store, config, toolbox);
+const notices = new Notices(store, config, createNotifiers(config, context));
 const flusher = backing && new Flusher(store, backing);
 const siteDirectory = process.env.SITE_DIR;
 const handle = createApp({
@@ -73,6 +75,7 @@ const server = createNodeServer(handle);
 
 await worker.start();
 rounds.start();
+notices.start();
 flusher?.start();
 server.listen(port, () => log.info("Orchestrator を始めました", { port, timeZone: Temporal.Now.timeZoneId() }));
 
@@ -85,6 +88,7 @@ async function shutdown(): Promise<void> {
   server.closeAllConnections();
   await rounds.stop();
   await worker.drain();
+  await notices.stop();
   await flusher?.stop();
   await store.close();
   log.info("終わりました");

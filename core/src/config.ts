@@ -71,6 +71,8 @@ export type Config = {
   };
   /** 本体。 */
   store: PluginChoice;
+  /** 画面を開いていない人への知らせ。url は、知らせから開く画面の場所。なければ知らせない。 */
+  notices?: { url: string; through: PluginChoice[] };
   /** 画面と /api を開く人の確かめ方。書き忘れて開けたままにしないよう、none も明示して書かせる。 */
   auth: PluginChoice;
 };
@@ -89,7 +91,7 @@ const DEFAULT_MAX_STEPS = 80;
 
 export function parseConfig(source: string): Config {
   const root = dict(parse(source), "config");
-  known(root, ["bots", "models", "tools", "channels", "store", "auth"], "config");
+  known(root, ["bots", "models", "tools", "channels", "store", "auth", "notices"], "config");
 
   const models: Record<string, ModelConfig> = {};
   for (const [name, raw] of Object.entries(dict(root.models, "models"))) {
@@ -149,7 +151,7 @@ export function parseConfig(source: string): Config {
     return id;
   };
 
-  return { bots, models, tools, channels: { lead: botFor("lead"), work: botFor("work"), ...(parallel !== undefined && { parallel: parallel as number }) }, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth") };
+  return { bots, models, tools, channels: { lead: botFor("lead"), work: botFor("work"), ...(parallel !== undefined && { parallel: parallel as number }) }, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth"), ...(root.notices !== undefined && { notices: parseNotices(root.notices) }) };
 }
 
 function parseTools(raw: unknown, toolsets: string[], path: string): Pick<BotConfig, "tools" | "toolsets"> {
@@ -181,6 +183,17 @@ function parseApproval(raw: unknown, path: string): ToolsetConfig["approval"] {
     if (setting !== "run" && setting !== "ask" && setting !== "off") throw new ConfigError(`${path}.${tool} には run、ask、off のどれかを書いてください`);
     return [tool, setting];
   }));
+}
+
+function parseNotices(raw: unknown): NonNullable<Config["notices"]> {
+  const notices = dict(raw, "notices");
+  known(notices, ["url", "through"], "notices");
+  const url = URL.parse(text(notices.url, "notices.url"));
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.pathname !== "/" || url.search || url.hash) throw new ConfigError("notices.url に、画面を開くときの場所を http://名前 の形で書いてください");
+  if (!Array.isArray(notices.through) || notices.through.length === 0) throw new ConfigError("notices.through に、知らせを届けるプラグインを 1 つ以上書いてください");
+  const through = notices.through.map((route, index) => parseChoice(route, `notices.through[${index}]`));
+  if (new Set(through.map(({ plugin }) => plugin)).size < through.length) throw new ConfigError("notices.through に、同じプラグインが 2 つあります");
+  return { url: url.origin, through };
 }
 
 function positive(value: unknown, path: string): number {
