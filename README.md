@@ -19,6 +19,7 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `plugins/notion/` | Tool plugin: reads Notion, adds pages to one data source, and edits pages |
 | `plugins/tavily/` | Tool plugin: web search and page reading, for models whose provider has neither |
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
+| `plugins/slack/` | Notifier plugin: tells each user on Slack when a conversation waits for them or finishes |
 | `plugins/password/` | Auth plugin: a username and password for each user |
 | `orchestrator/` | The program that runs in the cluster. Puts the core and the plugins together |
 | `relay/` | The only way out of the machine the bots work on. Holds the GitHub token so that machine does not have to |

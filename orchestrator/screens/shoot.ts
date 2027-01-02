@@ -53,9 +53,11 @@ const DROP = `(() => {
   transfer.items.add(new File([new Uint8Array([80, 75, 3, 4, 0, 0])], "発注書.xlsx"));
   window.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
 })()`;
+const PROBLEM = "notices:problem:slack";
 /** settled は、then の後に、出るのを待つもの。 */
-const PAGES: { name: string; path: string; ready: string; then?: string; settled?: string }[] = [
+const PAGES: { name: string; path: string; ready: string; then?: string; settled?: string; problem?: string }[] = [
   { name: "home", path: "/", ready: ".threads a" },
+  { name: "notice-problem", path: "/", ready: ".status .error", then: "document.querySelector('.status .error').scrollIntoView()", problem: "Slack が投稿を断りました: channel_not_found" },
   { name: "home-new", path: "/#new", ready: ".threads a" },
   { name: "channel", path: paths.channel, ready: ".approval.waiting" },
   { name: "channel-top", path: paths.channel, ready: ".approval.waiting", then: "document.querySelector('.scroller').scrollTop = 0" },
@@ -85,8 +87,9 @@ const problems: string[] = [];
 try {
   for (const [size, { width, height }] of Object.entries(SIZES)) {
     for (const scheme of ["light", "dark"] as const) {
-      for (const { name, path, ready, then, settled } of PAGES) {
+      for (const { name, path, ready, then, settled, problem } of PAGES) {
         if (scheme === "dark" && !["channel", "approval", "memory", "schedule", "files", "files-sending"].includes(name)) continue;
+        await (problem ? store.shared.set(PROBLEM, problem, 60) : store.shared.delete(PROBLEM));
         await chrome.resize(width, height, scheme, size === "phone");
         await chrome.open(origin + path, ready);
         if (then) await chrome.evaluate(then);

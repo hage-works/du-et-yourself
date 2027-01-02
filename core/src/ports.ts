@@ -234,6 +234,19 @@ export type SharedState = {
   increment(key: string, ttlSeconds: number): Promise<number>;
 };
 
+/** 利用者への知らせ。text は 1 文で、答えの中身や許可する内容は入らない。url は、画面のその会話。 */
+export type Notice = { text: string; url: string };
+
+/** 差し込み口: 知らせ。画面を開いていない人に届ける。 */
+export type NotifierPlugin = {
+  name: string;
+  /**
+   * userId はログインに使う ID（認証を使わない設定では空）。たまっていれば notices は 2 つ以上になる。1 つにまとめて送る。
+   * 届け先を決めていない人なら、何もせずに偽を返す。届いたと確かめられなければ例外を投げる。後でもう一度呼ばれるので、2 度届くことはあってよい。
+   */
+  send(userId: string, notices: readonly Notice[]): Promise<boolean>;
+};
+
 /** プラグインを作るときに渡すもの。 */
 export type PluginContext = {
   /** 環境変数を読む。なければ例外を投げる。 */
@@ -257,3 +270,5 @@ export type ToolPluginFactory = { name: string; create(settings: Dict, context: 
 export type BackingStoreFactory = { name: string; create(settings: Dict, context: PluginContext): BackingStore };
 
 export type AuthPluginFactory = { name: string; create(settings: Dict, context: PluginContext): AuthPlugin };
+
+export type NotifierPluginFactory = { name: string; create(settings: Dict, context: PluginContext): NotifierPlugin };
