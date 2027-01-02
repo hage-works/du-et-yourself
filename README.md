@@ -17,7 +17,7 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `plugins/agent-sandbox/` | Tool plugin: the same shell and files, on a Kubernetes Pod borrowed for each conversation |
 | `plugins/github/` | Tool plugin: reads GitHub, opens pull requests, and watches them |
 | `plugins/notion/` | Tool plugin: reads Notion, adds pages to one data source, and edits pages |
-| `plugins/tavily/` | Tool plugin: web search and page reading, for models whose provider has neither |
+| `plugins/search/` | Tool plugin: web search through search APIs with monthly limits, and direct page reading, for models whose provider has neither |
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
 | `plugins/password/` | Auth plugin: a username and password for each user |
 | `orchestrator/` | The program that runs in the cluster. Puts the core and the plugins together |

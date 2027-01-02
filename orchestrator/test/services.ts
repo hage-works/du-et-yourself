@@ -1,7 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { SharedState, ToolPlugin } from "@du-et-yourself/core/ports";
 import { notion } from "@du-et-yourself/plugin-notion/plugin";
-import { tavily } from "@du-et-yourself/plugin-tavily/plugin";
+import { search } from "@du-et-yourself/plugin-search/plugin";
+import { tavily } from "@du-et-yourself/plugin-search/tavily";
+import { fakeWeb } from "@du-et-yourself/plugin-search/testing";
 import { listen, TOKEN, type Cleanup } from "@du-et-yourself/relay/testing";
 
 const DATA_SOURCE = "11111111-1111-1111-1111-111111111111";
@@ -64,22 +66,19 @@ export async function startServices(t: Cleanup): Promise<{ tools: [string, ToolP
     }
     return { body: { markdown: page.markdown } };
   });
-  const webUrl = await serve((path, _method, body) => {
-    if (path === "/extract") {
-      const page = WEB[body.urls[0]];
-      return { body: { results: page ? [{ url: body.urls[0], raw_content: page.text }] : [], failed_results: page ? [] : [{ url: body.urls[0], error: "Not found" }] } };
-    }
+  const api = await serve((_path, _method, body) => {
     const words = String(body.query).split(/[\s　]+/);
     return { body: { results: Object.entries(WEB).filter(([, { title, text }]) => words.some((word) => `${title}${text}`.includes(word))).map(([url, { title, text }]) => ({ title, url, content: text.slice(0, 30) })) } };
   });
+  const { reader } = await fakeWeb(t, (url) => (WEB[url] ? { type: "text/markdown; charset=utf-8", body: WEB[url].text } : undefined));
 
   const values = new Map<string, string>();
-  const shared: Partial<SharedState> = { set: async (key, value) => void values.set(key, value), get: async (key) => values.get(key) ?? null };
+  const shared: Partial<SharedState> = { set: async (key, value) => void values.set(key, value), get: async (key) => values.get(key) ?? null, increment: async (key) => { const next = Number(values.get(key) ?? 0) + 1; values.set(key, String(next)); return next; } };
   return {
     pages,
     tools: [
       ["notes", notion({ token: TOKEN, dataSource: DATA_SOURCE, api: notionUrl })],
-      ["finder", tavily({ apiKey: TOKEN, shared: shared as SharedState, api: webUrl })],
+      ["finder", search({ providers: [tavily({ apiKey: TOKEN, monthly: 1_000, api })], shared: shared as SharedState, reader })],
     ],
   };
 }

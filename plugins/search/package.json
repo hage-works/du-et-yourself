@@ -1,0 +1,37 @@
+{
+  "name": "@du-et-yourself/plugin-search",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "check": "tsc",
+    "test": "node --test test/*.test.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./plugin": "./src/plugin.ts",
+    "./search": "./src/search.ts",
+    "./tavily": "./src/providers/tavily.ts",
+    "./read": "./src/read.ts",
+    "./testing": "./test/web.ts"
+  },
+  "dependencies": {
+    "@du-et-yourself/core": "workspace:*",
+    "@logtape/logtape": "catalog:",
+    "@mozilla/readability": "0.6.0",
+    "jsdom": "31.3.0",
+    "pdfjs-dist": "6.5.438",
+    "turndown": "7.2.5",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/jsdom": "30.0.0",
+    "@types/node": "catalog:",
+    "@types/turndown": "5.0.6",
+    "typescript": "catalog:"
+  }
+}
