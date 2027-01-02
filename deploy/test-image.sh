@@ -76,6 +76,14 @@ docker exec --env HOME=/tmp "${name}" sh -c \
 
 docker exec "${name}" ssh -V
 
+# ページの本文を取り出す Worker が、実行に要る依存だけで動くか。
+docker exec "${name}" node --eval '
+  const { Worker } = require("node:worker_threads");
+  const worker = new Worker("/app/plugins/search/src/extract.ts", { env: {}, workerData: { body: Buffer.from("<p>本文</p>"), type: "text/html; charset=utf-8", url: "https://example.com/" } });
+  worker.once("message", ({ page }) => process.exit(page?.text === "本文" ? 0 : 1));
+'
+echo "ページの本文を取り出せる"
+
 # 作業環境から外へ出る口も、同じイメージで動く。
 printf 'write: [octo/app]\nbranchPrefix: duet/\n' > "${config}/relay.yaml"
 chmod a+r "${config}/relay.yaml"

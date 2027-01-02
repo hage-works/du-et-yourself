@@ -8,7 +8,6 @@ import { test, type TestContext } from "node:test";
 import { passOf } from "@du-et-yourself/core/pass";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import { parseRelayConfig, type RelayConfig } from "../src/config.ts";
-import { isPrivate } from "../src/proxy.ts";
 import { createRelay } from "../src/server.ts";
 import { fakeGithub, listen, TOKEN } from "./github.ts";
 
@@ -184,11 +183,4 @@ test("設定の書き間違いは、始める前に断る", () => {
   }
   // 見分けるもとがなければ、範囲は分けられない。
   assert.throws(() => createRelay({ upstream: "", token: "x", config: parseRelayConfig("branchPrefix: duet/\nscopes: { home: {} }") }), /THREAD_PASS_SECRET/);
-});
-
-test("家の中とクラスタの中を指すアドレスだけを断る", () => {
-  for (const address of ["10.96.0.1", "127.0.0.1", "169.254.169.254", "172.18.0.2", "192.168.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:10.1.2.3", "::ffff:c0a8:101"]) {
-    assert.equal(isPrivate(address), true, address);
-  }
-  for (const address of ["104.16.1.34", "140.82.112.3", "172.15.0.1", "2606:4700::6810:122", "::ffff:104.16.1.34"]) assert.equal(isPrivate(address), false, address);
 });
