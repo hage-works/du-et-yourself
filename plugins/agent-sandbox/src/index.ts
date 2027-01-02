@@ -9,7 +9,7 @@ import { agentSandbox, type Kind } from "./plugin.ts";
 const factory: ToolPluginFactory = {
   name: "agent-sandbox",
   create(settings, { env, shared, busy }) {
-    known(settings, ["namespace", "kinds", "port", "user", "hostKey", "workspace", "environment", "guide", "max", "idleMinutes", "waitMinutes"], "agent-sandbox");
+    known(settings, ["namespace", "kinds", "port", "user", "hostKey", "workspace", "environment", "scope", "guide", "max", "idleMinutes", "waitMinutes"], "agent-sandbox");
     const kinds = Object.entries(dict(settings.kinds, "agent-sandbox の kinds")).map(([name, raw]): Kind => {
       const path = `agent-sandbox の kinds.${name}`;
       const kind = dict(raw, path);
@@ -32,7 +32,8 @@ const factory: ToolPluginFactory = {
       maxSavedBytes: 5 * 1024 * 1024,
     });
     const secret = Object.values(environment).some((value) => value.includes("{pass}")) ? env("THREAD_PASS_SECRET") : null;
-    return agentSandbox({ places, kinds, login, environment, guide, secret });
+    const scope = settings.scope === undefined ? "" : text(settings.scope, "agent-sandbox の scope");
+    return agentSandbox({ places, kinds, login, environment, guide, secret, scope });
   },
 };
 

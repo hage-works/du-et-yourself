@@ -7,12 +7,15 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { passOf } from "@du-et-yourself/core/pass";
 import { ConfigError } from "@du-et-yourself/core/settings";
-import { parseRelayConfig } from "../src/config.ts";
+import { parseRelayConfig, type RelayConfig } from "../src/config.ts";
 import { isPrivate } from "../src/proxy.ts";
 import { createRelay } from "../src/server.ts";
 import { fakeGithub, listen, TOKEN } from "./github.ts";
 
-async function setup(t: TestContext, passSecret?: string) {
+const ALL: RelayConfig = { branchPrefix: "duet/", scopes: { "": { read: ["octo/docs"], write: ["octo/app"], hosts: [] } } };
+const [ALICE, BOB] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"] as const;
+
+async function setup(t: TestContext, passSecret?: string, config = ALL) {
   const root = await mkdtemp(join(tmpdir(), "dey-relay-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const shell = (script: string) => execFileSync("bash", ["-euc", script], { cwd: root, stdio: ["ignore", "pipe", "pipe"] }).toString();
@@ -24,7 +27,7 @@ async function setup(t: TestContext, passSecret?: string) {
     for name in app docs hidden; do git push -q ../octo/$name.git main; done`);
   const logs: string[] = [];
   const relay = await listen(t, createRelay(
-    { upstream: await fakeGithub(t, root), token: TOKEN, read: ["octo/docs"], write: ["octo/app"], branchPrefix: "duet/", ...(passSecret && { passSecret }) }, { hosts: [], log: (line) => logs.push(line) },
+    { upstream: await fakeGithub(t, root), token: TOKEN, config, passSecret, log: (line) => logs.push(line) },
   ));
   /** 作業環境の中と同じ設定で git を動かす。 */
   const git = (script: string) => new Promise<{ code: number; text: string }>((resolve) => {
@@ -73,7 +76,7 @@ test("main への push、タグ、ブランチの削除、ほかの名前が混�
 
 test("合言葉のもとがあれば、合言葉の会話の名前が付いたブランチにだけ push できる", async (t) => {
   const { shell, git } = await setup(t, "もと");
-  const [mine, other] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
+  const [mine, other] = [ALICE, BOB];
   const as = (header: string, target: string) => git(`cd app && git -c http.extraHeader='x-duet-thread: ${header}' push origin HEAD:${target}`);
   await git("git clone -q https://github.com/octo/app && cd app && echo 1 > a && git add . && git commit -qm 直す");
   const pass = `${mine} ${passOf("もと", mine)}`;
@@ -85,6 +88,32 @@ test("合言葉のもとがあれば、合言葉の会話の名前が付いた�
   const pushed = await as(pass, "duet/00000000000a/fix");
   assert.equal(pushed.code, 0, pushed.text);
   assert.equal(shell("git -C octo/app.git for-each-ref --format='%(refname:short)'"), "duet/00000000000a/fix\nmain\n");
+});
+
+test("範囲を分けると、合言葉に入った範囲のリポジトリだけを使え、ほかの範囲には書けない", async (t) => {
+  const { shell, git } = await setup(t, "もと", {
+    branchPrefix: "duet/",
+    scopes: { open: { read: [], write: ["octo/app"], hosts: [] }, home: { read: ["octo/app"], write: ["octo/hidden"], hosts: [] } },
+  });
+  const as = (pass: string, command: string) => git(`git -c http.extraHeader='x-duet-thread: ${ALICE} ${pass}' ${command}`);
+  const [open, home] = [passOf("もと", ALICE, "open"), passOf("もと", ALICE, "home")];
+  const branch = "HEAD:duet/00000000000a/fix";
+
+  // 非公開の範囲からは、公開のリポジトリを読めるが、書けない。
+  assert.equal((await as(home, "clone -q https://github.com/octo/hidden && git -C hidden commit -q --allow-empty -m 直す")).code, 0);
+  assert.equal((await as(home, "clone -q https://github.com/octo/app")).code, 0);
+  assert.match((await as(home, `-C app push origin ${branch}`)).text, /403/);
+  assert.match((await as(home, `-C hidden push https://github.com/octo/app ${branch}`)).text, /403/);
+  assert.equal((await as(home, `-C hidden push -q origin ${branch}`)).code, 0);
+  // 公開の範囲からは、非公開のリポジトリが見えない。
+  assert.match((await as(open, "ls-remote https://github.com/octo/hidden")).text, /403/);
+  assert.equal((await as(open, `-C app push -q origin ${branch}`)).code, 0);
+  // 範囲の名前を書き換えたもの、範囲のないもの、合言葉のないものは、読むこともできない。
+  for (const wrong of [open.replace("open", "home"), passOf("もと", ALICE), passOf("もと", ALICE, "none"), home.replace("home.", ""), "", "home."]) {
+    assert.match((await as(wrong, "ls-remote https://github.com/octo/app")).text, /403/, wrong);
+  }
+  assert.match((await git("git ls-remote https://github.com/octo/app")).text, /403/);
+  assert.equal(shell("git -C octo/hidden.git log --format=%s duet/00000000000a/fix"), "直す\n初め\n");
 });
 
 test("許していないリポジトリと、git 以外の要求は断る", async (t) => {
@@ -110,10 +139,13 @@ test("HTTPS は、許した名前の決めた番号だけに通す", async (t) =
   await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
   t.after(() => echo.close());
   const { port } = echo.address() as AddressInfo;
-  const git = { upstream: "http://127.0.0.1:1", token: "x", read: [], write: [], branchPrefix: "duet/" };
-  const relay = await listen(t, createRelay(git, { hosts: ["registry.example.com", "*.example.org"], port, resolve: async () => [{ address: "::ffff:0.0.0.1", family: 6 }, { address: "127.0.0.1", family: 4 }] }));
-  const open = (base: string, target: string) => new Promise<{ status: number; text: string }>((resolve, reject) => {
-    const socket = connect(Number(new URL(base).port), "127.0.0.1", () => socket.write(`CONNECT ${target} HTTP/1.1\r\nhost: ${target}\r\n\r\n`));
+  const git = { upstream: "http://127.0.0.1:1", token: "x" };
+  const only = (...hosts: string[]) => ({ read: [], write: [], hosts });
+  const near = { port, resolve: async () => [{ address: "::ffff:0.0.0.1", family: 6 }, { address: "127.0.0.1", family: 4 }] };
+  const relay = await listen(t, createRelay({ ...git, ...near, config: { branchPrefix: "duet/", scopes: { "": only("registry.example.com", "*.example.org") } } }));
+  const open = (base: string, target: string, login?: string) => new Promise<{ status: number; text: string }>((resolve, reject) => {
+    const socket = connect(Number(new URL(base).port), "127.0.0.1", () => socket.write(
+      `CONNECT ${target} HTTP/1.1\r\nhost: ${target}\r\n${login ? `proxy-authorization: Basic ${Buffer.from(login).toString("base64")}\r\n` : ""}\r\n`));
     let text = "";
     let sent = false;
     socket.on("data", (data) => {
@@ -130,15 +162,28 @@ test("HTTPS は、許した名前の決めた番号だけに通す", async (t) =
     assert.equal((await open(relay, target)).status, 403, target);
   }
   // 名前の指す先が家の中なら、許した名前でも断る。
-  const real = await listen(t, createRelay(git, { hosts: ["*", "localhost.localdomain"] }));
+  const real = await listen(t, createRelay({ ...git, config: { branchPrefix: "duet/", scopes: { "": only("*", "localhost.localdomain") } } }));
   assert.match((await open(real, "localhost:443")).text, /502[^]*家の中/);
+
+  // 範囲を分けると、中継の URL に書いた合言葉の範囲の先だけにつなげる。
+  const split = await listen(t, createRelay({
+    ...git, ...near, passSecret: "もと", config: { branchPrefix: "duet/", scopes: { open: only("registry.example.com"), home: only("a.example.org") } },
+  }));
+  const home = `${ALICE}:${passOf("もと", ALICE, "home")}`;
+  assert.equal((await open(split, `a.example.org:${port}`, home)).status, 200);
+  assert.equal((await open(split, `registry.example.com:${port}`, home)).status, 403);
+  for (const wrong of [undefined, `${BOB}:${passOf("もと", ALICE, "home")}`, `${ALICE}:`]) assert.equal((await open(split, `a.example.org:${port}`, wrong)).status, 407, wrong);
 });
 
 test("設定の書き間違いは、始める前に断る", () => {
-  assert.deepEqual(parseRelayConfig("write: [octo/app]\nbranchPrefix: duet/\nhosts: ['*.npmjs.org']"), { read: [], write: ["octo/app"], branchPrefix: "duet/", hosts: ["*.npmjs.org"] });
-  for (const source of ["write: [octo]\nbranchPrefix: duet/", "write: []", "branchPrefix: main", "branchPrefix: duet/\nhosts: ['https://x.com']", "branchPrefix: duet/\ntoken: x"]) {
+  assert.deepEqual(parseRelayConfig("write: [octo/app]\nbranchPrefix: duet/\nhosts: ['*.npmjs.org']"), { branchPrefix: "duet/", scopes: { "": { read: [], write: ["octo/app"], hosts: ["*.npmjs.org"] } } });
+  assert.deepEqual(parseRelayConfig("branchPrefix: duet/\nscopes: { home: { write: [octo/app] } }"), { branchPrefix: "duet/", scopes: { home: { read: [], write: ["octo/app"], hosts: [] } } });
+  for (const source of ["write: [octo]\nbranchPrefix: duet/", "write: []", "branchPrefix: main", "branchPrefix: duet/\nhosts: ['https://x.com']", "branchPrefix: duet/\ntoken: x",
+    "branchPrefix: duet/\nwrite: [octo/app]\nscopes: { home: {} }", "branchPrefix: duet/\nscopes: { '': {} }", "branchPrefix: duet/\nscopes: { home: { reed: [] } }"]) {
     assert.throws(() => parseRelayConfig(source), ConfigError, source);
   }
+  // 見分けるもとがなければ、範囲は分けられない。
+  assert.throws(() => createRelay({ upstream: "", token: "x", config: parseRelayConfig("branchPrefix: duet/\nscopes: { home: {} }") }), /THREAD_PASS_SECRET/);
 });
 
 test("家の中とクラスタの中を指すアドレスだけを断る", () => {

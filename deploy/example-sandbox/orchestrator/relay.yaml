@@ -1,11 +1,15 @@
 # 中継の設定。
-# 取ってよいリポジトリと、push もしてよいリポジトリ
-read: []
-write: [octo/app]
 # push してよいブランチの名前の初め。main などへの push は、ここで断る
 branchPrefix: duet/
-# HTTPS でつないでよい先。*.example.com は、その下の名前すべて
-hosts:
-  - registry.npmjs.org
-  - pypi.org
-  - files.pythonhosted.org
+# 作業場ができることの範囲。どの範囲かは、config.yaml の tools の scope が決め、作業場の中からは替えられない。
+# 非公開のリポジトリを読む範囲には、公開のリポジトリを write に書かない。だまされた Bot が、非公開の中身を公開の場所へ push する道がなくなる。
+scopes:
+  app:
+    # 取ってよいリポジトリと、push もしてよいリポジトリ
+    read: []
+    write: [octo/app]
+    # HTTPS でつないでよい先。*.example.com は、その下の名前すべて。つなげる先へは、リポジトリの中身も送れる
+    hosts:
+      - registry.npmjs.org
+      - pypi.org
+      - files.pythonhosted.org

@@ -40,7 +40,7 @@ async function start(t: TestContext, over: Partial<PlacesOptions> = {}) {
       busy: async (threadId) => busy.has(threadId),
     }, { kinds, port: sshd.place.port, max: 2, idleMs: 1_000, waitMs: 5_000, pollMs: 10, sweepMs: 60_000, maxSavedBytes: 1024 * 1024, ...over });
     const plugin = agentSandbox({
-      places, kinds, login: { ...sshd.options, workspace: join(root, "work") }, secret: "s", guide: "決まり",
+      places, kinds, login: { ...sshd.options, workspace: join(root, "work") }, secret: "s", scope: "open", guide: "決まり",
       environment: { HOME: root, BRANCH: "duet/{thread}/", PASS: "{threadId} {pass}", ...who },
     });
     const call = (name: string, input: object, threadId = ALICE, signal = new AbortController().signal): Promise<ToolOutput> => {
@@ -58,7 +58,7 @@ async function start(t: TestContext, over: Partial<PlacesOptions> = {}) {
 
 test("初めて使うときに借り、同じ会話では使い回し、会話ごとの値を渡す", async (t) => {
   const { cluster, sh, plugin } = await start(t);
-  assert.equal(await sh("echo $BRANCH; echo $PASS"), `duet/00000000000a/\n${ALICE} ${passOf("s", ALICE)}`);
+  assert.equal(await sh("echo $BRANCH; echo $PASS"), `duet/00000000000a/\n${ALICE} ${passOf("s", ALICE, "open")}`);
   await sh("true");
   assert.deepEqual(cluster.asked, [`借りる thread-${ALICE} ts`]);
   const { metadata, spec } = cluster.claims.get(`thread-${ALICE}`);

@@ -74,6 +74,8 @@ CI は、この見本を使い捨ての Kubernetes にそのまま置いて、�
 
 中継は、`branchPrefix` で始まるブランチを作ることと進めることだけを通し、main への push、タグ、ブランチの削除は断る。それでも、GitHub の側で main を保護しておく。
 
+非公開のリポジトリを使うときは、`scopes` で範囲を分け、非公開を読む範囲の `write` に公開のリポジトリを書かない。`config.yaml` でも、範囲ごとに `agent-sandbox` と `github` の道具を 1 組ずつ作り、別の Bot に持たせる。分けないと、だまされた Bot が、非公開の中身を公開のリポジトリのブランチへ push できる。
+
 ## 決めていること
 
 - 通信は NetworkPolicy で絞る。Redis には Orchestrator だけがつながる。Orchestrator から出られるのは、Redis、DNS、インターネットの 443 番だけで、家の中の機器には届かない。NetworkPolicy に対応したネットワークプラグイン（Calico など）が要る。
