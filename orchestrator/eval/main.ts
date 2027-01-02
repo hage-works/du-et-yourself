@@ -69,7 +69,7 @@ async function runTask(task: EvalTask): Promise<Result> {
       loadSession: async (key) => transcripts.get(key) ?? [],
     };
     const plugin = llamaServer({ url: values.url!.replace(/\/$/, ""), apiKey: apiKey!, sessions });
-    const claim: Claim = { threadId: randomUUID(), fence: "1", taskId: randomUUID(), attempt: 1, stopped: false, messageIds: [] };
+    const claim: Claim = { threadId: randomUUID(), fence: "1", taskId: randomUUID(), attempt: 1, stopped: false, queue: "front", noteIds: [], messageIds: [] };
     const signal = AbortSignal.timeout(TIMEOUT_MS);
     const folder = `${home.workspace}/${claim.threadId}`;
     mkdirSync(folder, { recursive: true });

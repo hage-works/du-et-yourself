@@ -30,8 +30,20 @@ local function mark_waiting(prefix, r)
     redis.call('HDEL', lane, 'waiting', 'waitingUntil')
   end
 end
+local function enqueue(prefix, thread)
+  local work = redis.call('HGET', prefix .. 'lane:' .. thread, 'queue') == 'work'
+  redis.call('RPUSH', prefix .. (work and 'ready:work' or 'ready'), thread)
+  redis.call('PUBLISH', prefix .. 'wake', '')
+end
+local function add_to_inbox(prefix, thread, message)
+  local inbox = prefix .. 'inbox:' .. thread
+  redis.call('RPUSH', inbox, message)
+  if redis.call('LLEN', inbox) == 1 and not redis.call('ZSCORE', prefix .. 'leases', thread) then enqueue(prefix, thread) end
+  thread_changed(prefix, thread)
+end
 local function write_records(prefix, now, records)
   for _, r in ipairs(records) do
+    if r.queue then redis.call('HSET', prefix .. 'lane:' .. r.id, 'queue', r.queue) end
     local key = prefix .. 'rec:' .. r.table .. ':' .. r.id
     local version = redis.call('HINCRBY', key, 'version', 1)
     redis.call('HSET', key, 'at', now, 'json', r.json)
@@ -40,9 +52,15 @@ local function write_records(prefix, now, records)
     end
     redis.call('XADD', prefix .. 'outbox', '*', 'table', r.table, 'id', r.id, 'version', version, 'at', now, 'json', r.json)
     mark_waiting(prefix, r)
+    if r.table == 'channels' then add_change(prefix, 'type', 'channels', 'id', r.id) end
     if r.table == 'messages' then add_change(prefix, 'type', 'messages', 'id', r.id) end
     -- 許可は、同じ ID の道具の一部として見せる。
     if r.table == 'task_steps' or r.table == 'approvals' then add_change(prefix, 'type', 'steps', 'id', r.id) end
+  end
+  -- 新しい会話とその指示を一緒に書くときも、会話の記録がそろってから並べる。
+  for _, r in ipairs(records) do
+    if r.deliver == 'inbox' then add_to_inbox(prefix, r.thread, r.id) end
+    if r.deliver == 'notes' then redis.call('RPUSH', prefix .. 'notes:' .. r.thread, r.id) end
   end
 end
 local function now_ms()
@@ -64,48 +82,60 @@ if ARGV[6] ~= '' then
   if not approval or cjson.decode(approval).state ~= 'waiting' then return -2 end
 end
 write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
-local inbox = prefix .. 'inbox:' .. thread
-redis.call('RPUSH', inbox, message)
-local waiting = redis.call('LLEN', inbox) > 1
-if not waiting and not redis.call('ZSCORE', prefix .. 'leases', thread) then
-  redis.call('RPUSH', prefix .. 'ready', thread)
-  redis.call('PUBLISH', prefix .. 'wake', '')
+add_to_inbox(prefix, thread, message)
+return 1
+`;
+
+/** ARGV: prefix, records。どれか 1 つでも、同じ ID の記録がすでにあれば、何もせず 0。 */
+export const CREATE = `${WRITE_RECORDS}
+local prefix, records = ARGV[1], cjson.decode(ARGV[2])
+for _, r in ipairs(records) do
+  if redis.call('EXISTS', prefix .. 'rec:' .. r.table .. ':' .. r.id) == 1 then return 0 end
 end
-thread_changed(prefix, thread)
+write_records(prefix, now_ms(), records)
+for _, r in ipairs(records) do
+  if r.table == 'threads' then thread_changed(prefix, r.id) end
+end
+redis.call('PUBLISH', prefix .. 'changes', '')
 return 1
 `;
 
 /**
- * ARGV: prefix, leaseMs, newTaskId
- * 戻り値: threadId, fence, taskId, attempt, stop, messageId...
+ * ARGV: prefix, leaseMs, newTaskId, work（チャンネルのスレッドも取るなら 1）
+ * 戻り値: threadId, fence, taskId, attempt, stop, queue, 添えるメッセージの数, その ID..., 指示の ID...
  */
 export const CLAIM = `${WRITE_RECORDS}
 local prefix, now = ARGV[1], now_ms()
 local leases = prefix .. 'leases'
-local thread = redis.call('ZRANGEBYSCORE', leases, '-inf', now, 'LIMIT', 0, 1)[1]
-local lane, task, attempt, messages
+local lane, task, attempt, messages, notes, thread
+for _, expired in ipairs(redis.call('ZRANGEBYSCORE', leases, '-inf', now, 'LIMIT', 0, 100)) do
+  if ARGV[4] == '1' or redis.call('HGET', prefix .. 'lane:' .. expired, 'queue') ~= 'work' then thread = expired break end
+end
 if thread then
   lane = prefix .. 'lane:' .. thread
   task = redis.call('HGET', lane, 'task')
   attempt = redis.call('HINCRBY', lane, 'attempt', 1)
   messages = cjson.decode(redis.call('HGET', lane, 'messages'))
+  notes = cjson.decode(redis.call('HGET', lane, 'notes') or '[]')
 else
-  thread = redis.call('LPOP', prefix .. 'ready')
+  thread = redis.call('LPOP', prefix .. 'ready') or (ARGV[4] == '1' and redis.call('LPOP', prefix .. 'ready:work'))
   if not thread then return false end
   lane = prefix .. 'lane:' .. thread
   local inbox = prefix .. 'inbox:' .. thread
   messages = redis.call('LRANGE', inbox, 0, -1)
   if #messages == 0 then return {thread} end
-  redis.call('DEL', inbox)
+  notes = redis.call('LRANGE', prefix .. 'notes:' .. thread, 0, -1)
+  redis.call('DEL', inbox, prefix .. 'notes:' .. thread)
   task, attempt = ARGV[3], 1
   redis.call('HDEL', lane, 'stop')
-  redis.call('HSET', lane, 'task', task, 'attempt', 1, 'messages', cjson.encode(messages))
+  redis.call('HSET', lane, 'task', task, 'attempt', 1, 'messages', cjson.encode(messages), 'notes', cjson.encode(notes))
 end
 local fence = redis.call('HINCRBY', lane, 'fence', 1)
 redis.call('ZADD', leases, now + ARGV[2], thread)
 redis.call('DEL', prefix .. 'draft:' .. thread)
 thread_changed(prefix, thread)
-local result = {thread, fence, task, attempt, redis.call('HGET', lane, 'stop') or ''}
+local result = {thread, fence, task, attempt, redis.call('HGET', lane, 'stop') or '', redis.call('HGET', lane, 'queue') or '', #notes}
+for _, m in ipairs(notes) do result[#result + 1] = m end
 for _, m in ipairs(messages) do result[#result + 1] = m end
 return result
 `;
@@ -131,16 +161,30 @@ redis.call('PUBLISH', prefix .. 'changes', '')
 return 'ok'
 `;
 
-/** ARGV: prefix, threadId, fence, records */
+/** ARGV: prefix, threadId, fence, messageId...。並んでいる指示の先頭がこの並びのままなら、いまの回の指示に移す。変わっていれば 'changed'。 */
+export const TAKE = `${WRITE_RECORDS}${CHECK_FENCE}
+local inbox = prefix .. 'inbox:' .. thread
+local count = #ARGV - 3
+local head = redis.call('LRANGE', inbox, 0, count - 1)
+for i = 1, count do if head[i] ~= ARGV[3 + i] then return 'changed' end end
+redis.call('LTRIM', inbox, count, -1)
+local messages = cjson.decode(redis.call('HGET', lane, 'messages'))
+for _, m in ipairs(head) do messages[#messages + 1] = m end
+redis.call('HSET', lane, 'messages', cjson.encode(messages))
+return 'ok'
+`;
+
+/** ARGV: prefix, threadId, fence, records, unheard（添えたメッセージを、次の回に回すなら 1） */
 export const FINISH = `${WRITE_RECORDS}${CHECK_FENCE}
 write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
-redis.call('HDEL', lane, 'task', 'attempt', 'messages', 'stop')
+if ARGV[5] == '1' then
+  local notes = cjson.decode(redis.call('HGET', lane, 'notes') or '[]')
+  for i = #notes, 1, -1 do redis.call('LPUSH', prefix .. 'notes:' .. thread, notes[i]) end
+end
+redis.call('HDEL', lane, 'task', 'attempt', 'messages', 'notes', 'stop')
 redis.call('ZREM', leases, thread)
 redis.call('DEL', prefix .. 'draft:' .. thread)
-if redis.call('LLEN', prefix .. 'inbox:' .. thread) > 0 then
-  redis.call('RPUSH', prefix .. 'ready', thread)
-  redis.call('PUBLISH', prefix .. 'wake', '')
-end
+if redis.call('LLEN', prefix .. 'inbox:' .. thread) > 0 then enqueue(prefix, thread) end
 thread_changed(prefix, thread)
 return 'ok'
 `;
@@ -200,6 +244,7 @@ local prefix, thread = ARGV[1], ARGV[2]
 local inbox = redis.call('LRANGE', prefix .. 'inbox:' .. thread, 0, -1)
 local stopped = redis.call('DEL', prefix .. 'inbox:' .. thread)
 redis.call('LREM', prefix .. 'ready', 0, thread)
+redis.call('LREM', prefix .. 'ready:work', 0, thread)
 if redis.call('ZSCORE', prefix .. 'leases', thread) then
   redis.call('HSET', prefix .. 'lane:' .. thread, 'stop', '1')
   redis.call('PUBLISH', prefix .. 'stop', thread)
@@ -241,6 +286,7 @@ for _, r in ipairs(cjson.decode(ARGV[2])) do
   if tonumber(redis.call('HGET', key, 'version') or '0') < r.version then
     redis.call('HSET', key, 'version', r.version, 'at', r.at, 'json', r.json)
     for _, i in ipairs(r.index) do redis.call('ZADD', prefix .. i.key, i.score, r.id) end
+    if r.queue then redis.call('HSET', prefix .. 'lane:' .. r.id, 'queue', r.queue) end
     mark_waiting(prefix, r)
   end
 end

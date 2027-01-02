@@ -230,3 +230,12 @@ test("収まらない会話は、古い道具の結果、古いやり取りの�
   const few = fit(messages, 1_500);
   assert.deepEqual(few.filter((m) => m.role === "user").map((m) => m.content), ["指示3"]);
 });
+
+test("道具を使っている途中に届いた利用者の言葉を、道具の結果のすぐ後に渡す", async (t) => {
+  const { url, bodies } = await script(t, [{ name: "look", arguments: '{"text":"壁"}' }, "塗った"]);
+  const said = ["やっぱり赤で"];
+  const result = await llamaServer({ url, apiKey: "k", sessions: memory(), timing }).run(request({ functions, incoming: async () => said.shift() ?? null }));
+  assert.ok(result.kind === "answer" && result.text === "塗った");
+  assert.deepEqual(bodies[1].messages.slice(-2).map(({ role }: any) => role), ["tool", "user"]);
+  assert.equal(bodies[1].messages.at(-1).content, "やっぱり赤で");
+});

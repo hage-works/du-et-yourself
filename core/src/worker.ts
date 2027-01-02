@@ -3,6 +3,7 @@ import { getLogger, withContext } from "@logtape/logtape";
 import type { RedisStore, Claim } from "./redis/store.ts";
 import { LostLeaseError } from "./redis/store.ts";
 import { CHOOSER_SYSTEM_PROMPT, chooserPrompt, parseDecision } from "./choice.ts";
+import { channelGuide, channelTools, contextOf, reportFrom, reportRecord, REPORT_LABELS, type ChannelContext, type Reporting } from "./channels.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { newId } from "./id.ts";
 import { ModelCatalog } from "./models.ts";
@@ -15,8 +16,10 @@ import type { StepView } from "./views.ts";
 const log = getLogger(["du-et-yourself", "core", "worker"]);
 
 export type WorkerOptions = {
-  /** 同時に進める会話の数。 */
+  /** 同時に進める、チャンネルのスレッドの数。 */
   concurrency: number;
+  /** それに加えて、利用者に答える会話のために空けておく数。スレッドがいくつ動いていても、司令役はすぐ答える。 */
+  reserved: number;
   /** 落ちた Pod の仕事を、別の Pod が引き取るまでの時間。 */
   leaseMs: number;
   /** 知らせを取りこぼしたときに備えて、列を見に行く間隔。 */
@@ -27,6 +30,7 @@ export type WorkerOptions = {
 
 export const DEFAULT_WORKER_OPTIONS: WorkerOptions = {
   concurrency: 2,
+  reserved: 1,
   leaseMs: 60_000,
   pollMs: 1_000,
   maxAttempts: 3,
@@ -46,6 +50,7 @@ export class Worker {
   private readonly options: WorkerOptions;
   private readonly running = new Map<string, AbortController>();
   private readonly active = new Set<Promise<void>>();
+  private working = 0;
   private accepting = false;
   private pumping = false;
   private again = false;
@@ -93,9 +98,10 @@ export class Worker {
     try {
       do {
         this.again = false;
-        while (this.accepting && this.active.size < this.options.concurrency) {
-          const claim = await this.store.claim(newId(), this.options.leaseMs);
+        while (this.accepting && this.active.size < this.options.concurrency + this.options.reserved) {
+          const claim = await this.store.claim(newId(), this.options.leaseMs, this.working < this.options.concurrency);
           if (!claim) break;
+          if (claim.queue === "work") this.working++;
           // この中で出るログには、プラグインのものも含めて、どのタスクかが付く。
           const work = withContext({ threadId: claim.threadId, taskId: claim.taskId, attempt: claim.attempt }, () => this.process(claim)
             .catch((error) => {
@@ -105,6 +111,7 @@ export class Worker {
             }))
             .finally(() => {
               this.active.delete(work);
+              if (claim.queue === "work") this.working--;
               void this.pump();
             });
           this.active.add(work);
@@ -220,7 +227,7 @@ export class Worker {
       const model = this.config.models[llm];
       return model ? { llm, model: model.model, chosenBy } : { undecided: `選んだモデル ${llm} が config.yaml にありません。` };
     };
-    if (choice?.by !== "ai") return choice ? named(choice.llm, "person") : named(bot.llm, "default");
+    if (choice?.by !== "ai") return choice ? named(choice.llm, choice.by) : named(bot.llm, "default");
 
     const models = await this.models.list();
     const instruction = buildPrompt(messages, claim.messageIds, false);
@@ -286,24 +293,41 @@ export class Worker {
     // 前の試みが途中で落ちていたら、そのセッションは使わず、保存済みの会話から作り直す。
     const resume = claim.attempt === 1 && thread.resume?.plugin === plugin.name ? thread.resume : undefined;
     const missing = bot.tools.filter((tool) => !plugin.tools.includes(tool));
-    const functions = this.toolbox.specs(bot);
+    const context = await contextOf(this.store, thread);
+    const reporting: Reporting = { report: null };
+    const own = context ? channelTools({ store: this.store, claim, config: this.config, context, messages, reporting }) : [];
+    const guide = context && (await channelGuide(this.store, context));
+    const functions = [...own, ...this.toolbox.specs(bot)];
     const steps = functions.length === 0 ? [] : await this.store.listSteps(claim.threadId);
     const interrupted = closeInterrupted(steps, claim.taskId);
     if (interrupted.length > 0) await this.store.writeAs(claim, interrupted);
-    const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, llm, signal });
+    const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, llm, signal, own });
     const request = (from: Thread["resume"]): ModelRequest => ({
       threadId: claim.threadId,
       model,
       systemPrompt: [
         bot.systemPrompt,
         ...(missing.length === 0 ? [] : [`この回は、次の道具を使えません: ${missing.join("、")}。使ったふりをせず、必要なら使えないと書いてください。`]),
-        ...(functions.length === 0 ? [] : [this.toolbox.guide(bot)]),
+        ...(guide === null ? [] : [guide]),
+        ...[this.toolbox.guide(bot)].filter((text) => text !== ""),
       ].join("\n\n"),
       prompt: (claim.attempt > 1 && steps.some((step) => step.taskId === claim.taskId) ? `${INTERRUPTED}\n\n` : "")
-        + buildPrompt(messages, claim.messageIds, from === undefined, steps),
+        + buildPrompt(messages, claim.messageIds, from === undefined, steps, claim.noteIds),
       tools: bot.tools.filter((tool) => plugin.tools.includes(tool)),
       functions,
       callTool: tools.call,
+      incoming: async () => {
+        if (tools.ending) return null;
+        const arrived = await this.store.takeIncoming(claim);
+        if (arrived.length === 0) return null;
+        for (const { id, ...data } of arrived) {
+          claim.messageIds.push(id);
+          messages.push({ id, data });
+        }
+        await this.store.writeAs(claim, [{ table: "tasks", id: claim.taskId, data: task }]);
+        log.info("答えている途中に届いた指示を渡します", { messages: arrived.length });
+        return `${ARRIVED}\n\n${buildPrompt(messages, arrived.map(({ id }) => id), false)}`;
+      },
       ...(from && { resume: from }),
       signal: AbortSignal.any([signal, tools.giveUp.signal]),
       onText: (chunk) => text.push(chunk),
@@ -316,10 +340,12 @@ export class Worker {
     if (signal.reason === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
 
     const extra = [...calls, callRecord(claim, "conversation", plugin.name, model, result, startedAt)];
+    // 許可を待って終わる回は、まだ途中なので報告しない。
+    const report = context?.role === "work" && tools.waitingFor === null ? { context, reporting, messages } : undefined;
     if (result.kind === "answer") {
       const { resume: _previous, ...rest } = thread;
       const next = result.session ? { ...rest, resume: { plugin: plugin.name, ...result.session } } : rest;
-      return this.end(claim, next, task, "done", result.text || waitingText(tools.waitingFor), extra, answeredBy);
+      return this.end(claim, next, task, "done", result.text || waitingText(tools.waitingFor), extra, answeredBy, report);
     }
     if (signal.aborted) return this.end(claim, thread, task, "stopped", "停止しました。", extra);
     // 許可を尋ねた後にモデルが止まっても、尋ねた許可は残っている。続きは保存済みの会話から作り直す。
@@ -328,25 +354,29 @@ export class Worker {
       return this.end(claim, rest, task, "done", waitingText(tools.waitingFor), extra, answeredBy);
     }
     if (tools.giveUp.signal.aborted) {
-      return this.end(claim, thread, task, "failed", `道具を使える回数（${bot.maxSteps} 回）に達しても ${llm} が止まらなかったので、中止しました。`, extra);
+      return this.end(claim, thread, task, "failed", `道具を使える回数（${bot.maxSteps} 回）に達しても ${llm} が止まらなかったので、中止しました。`, extra, undefined, report);
     }
     if (result.kind === "failed") log.error("モデルの呼び出しに失敗しました", { model, reason: result.reason });
     else log.warn("モデルを使えませんでした", { model, reason: reasonOf(result) });
     const why = answeredBy.reason === undefined ? "" : `\nAI が ${llm} を選んだ理由: ${answeredBy.reason}`;
     return this.end(
       claim, thread, task, result.kind === "limited" ? "limited" : "failed",
-      (result.kind === "failed" ? `${llm} の呼び出しに失敗しました: ${result.reason}` : reasonOf(result, llm)) + why, extra,
+      (result.kind === "failed" ? `${llm} の呼び出しに失敗しました: ${result.reason}` : reasonOf(result, llm)) + why, extra, undefined, report,
     );
   }
 
   /** 結果のメッセージ、タスクの状態、会話の状態を一度に書き、次の指示へ進める。 */
   private async end(
     claim: Claim, thread: Thread, task: Task, state: Exclude<Task["state"], "running">, text: string, extra: NewRecord[] = [],
-    answeredBy?: AnsweredBy,
+    answeredBy?: AnsweredBy, reportTo?: ReportTo,
   ): Promise<void> {
     const now = Date.now();
     const answered = state === "done";
     const { resume, ...rest } = thread;
+    // モデルを呼ぶ前に終わったときも、進められなかったことをチャンネルに出す。利用者が止めたときは出さない。
+    const context = reportTo?.context ?? (answered || state === "stopped" ? null : await contextOf(this.store, thread));
+    const report = context?.role === "work"
+      ? reportOf(reportTo ?? { context, reporting: { report: null }, messages: [] }, claim, thread, answered, text) : undefined;
     await this.store.finish(claim, [
       ...extra,
       {
@@ -360,10 +390,27 @@ export class Worker {
         data: { ...task, state, finishedAt: now, ...(!answered && { reason: text }) },
       },
       // 答えまで進まなかったセッションは続きに使わない。
-      { table: "threads", id: claim.threadId, data: { ...rest, updatedAt: now, ...(answered && resume && { resume }) } },
-    ]);
+      {
+        table: "threads", id: claim.threadId,
+        data: { ...rest, updatedAt: now, ...(answered && resume && { resume }), ...(report && { lastReport: { ...report, at: now } }) },
+      },
+      ...(report ? [reportRecord(context!, claim.threadId, thread, { ...report, at: now })] : []),
+    ], !answered);
     log.info("タスクを終えました", { state, durationMs: now - task.startedAt });
   }
+}
+
+type ReportTo = { context: ChannelContext; reporting: Reporting; messages: StoredMessage[] };
+
+/**
+ * チャンネルに出す報告。モデルが report を呼ばなかったら、答えの初めから作る。
+ * 利用者がスレッドで続けて話しているだけのときは、チャンネルに何度も出さない。
+ */
+function reportOf({ reporting, messages }: ReportTo, claim: Claim, thread: Thread, answered: boolean, text: string) {
+  if (reporting.report) return reporting.report;
+  if (!answered) return reportFrom(text, "blocked");
+  const handed = messages.some(({ id, data }) => claim.messageIds.includes(id) && (data.role === "lead" || data.copiedFrom !== undefined));
+  return thread.lastReport === undefined || handed ? reportFrom(text, "done") : undefined;
 }
 
 /** プラグインの例外も、失敗の結果として扱う。 */
@@ -407,6 +454,8 @@ function callRecord(
 
 const waitingText = (summary: string | null) => (summary === null ? "" : `「${summary}」の許可を待っています。`);
 
+const ARRIVED = "作業の途中で、次の言葉が届きました。ここまでの作業に反映して続けてください。";
+
 const INTERRUPTED = "この指示は、前に始めた分が途中で止まったので、もう一度頼んでいます。作業環境に途中の変更が残っているかもしれません。いまの状態を確かめてから、残りを進めてください。";
 
 type StoredMessage = { id: string; data: Message };
@@ -417,27 +466,35 @@ const HISTORY_STEPS = 40;
 const HISTORY_STEP_CHARS = 300;
 
 /** モデルに渡す文章。続きから始められないときは、保存済みの会話を前に付ける。 */
-export function buildPrompt(messages: StoredMessage[], messageIds: string[], withHistory: boolean, steps: StepView[] = []): string {
+export function buildPrompt(messages: StoredMessage[], messageIds: string[], withHistory: boolean, steps: StepView[] = [], noteIds: string[] = []): string {
   // messageIds は届いた順。messages は時刻の順で、同じ時刻のものは順番が決まらない。
   // 2 人以上が書いた会話では、だれの指示かをモデルにも伝える。
   const shared = new Set(messages.flatMap(({ data }) => (data.role === "user" ? [data.author?.id] : []))).size > 1;
   const nameOf = (data: Message) => (shared && data.author ? data.author.name : null);
-  const current = messageIds.flatMap((id) => {
+  const textOf = (id: string) => {
     const data = messages.find((m) => m.id === id)?.data;
     if (!data) return [];
+    if (data.report) return describeReport(data);
+    if (data.role === "lead") return `司令役から:\n${data.text}`;
     const name = nameOf(data);
     return name === null ? data.text : `${name} からの指示:\n${data.text}`;
-  }).join("\n\n");
+  };
+  const notes = noteIds.flatMap(textOf);
+  const current = [
+    ...(notes.length === 0 ? [] : [`前に答えた後に届いた報告です。利用者にはもう見えています。\n${notes.join("\n")}`]),
+    ...messageIds.flatMap(textOf),
+  ].join("\n\n");
   if (!withHistory) return current;
 
   const history: { from: string; name?: string; text: string }[] = [];
   let size = 0;
   for (const { id, data } of messages.toReversed()) {
-    if (messageIds.includes(id) || data.role === "notice") continue;
+    if (messageIds.includes(id) || noteIds.includes(id) || data.role === "notice") continue;
     size += data.text.length;
     if (size > HISTORY_CHARS) break;
     const name = nameOf(data);
-    history.unshift({ from: data.role === "bot" ? "you" : "user", ...(name !== null && { name }), text: data.text });
+    const from = data.role === "bot" ? "you" : data.role === "lead" || data.role === "report" ? data.role : "user";
+    history.unshift({ from, ...(name !== null && { name }), text: data.report ? describeReport(data) : data.text });
   }
   const used = steps.slice(-HISTORY_STEPS).map(({ tool, input, state }) => ({ tool, input: input.slice(0, HISTORY_STEP_CHARS), state }));
   if (history.length + used.length === 0) return current;
@@ -447,6 +504,9 @@ export function buildPrompt(messages: StoredMessage[], messageIds: string[], wit
     `次の指示に答えてください。\n\n${current}`,
   ].join("\n\n");
 }
+
+const describeReport = ({ report, text }: Message) =>
+  (report ? `スレッド「${report.title}」（${report.threadId.slice(-6)}）の報告（${REPORT_LABELS[report.kind]}）: ${text}` : text);
 
 /** 細かく届く文字を、0.1 秒ごとにまとめて流す。 */
 class TextBatcher {

@@ -17,6 +17,7 @@ const FOUND = "https://found.invalid/weather";
 /** Claude API の代わり。会話には決めた順に答え、検索には FOUND を返す。ツールの結果を集める。 */
 async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, string> = {}, over: Partial<ModelRequest> = {}) {
   const results = new Map<string, string>();
+  const conversations: string[] = [];
   let calls = 0;
   const server = createServer(async (request, response) => {
     const body = JSON.parse((await request.toArray()).join("") || "{}") as Body;
@@ -26,6 +27,7 @@ async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, st
     for (const { content } of main ? body.messages : []) {
       for (const part of Array.isArray(content) ? content : []) if (part.type === "tool_result") results.set(part.tool_use_id, JSON.stringify(part.content));
     }
+    if (main) conversations.push(JSON.stringify(body.messages));
     const turn = main ? turns.shift() ?? "おわり" : "";
     const blocks = searching
       ? [
@@ -64,7 +66,7 @@ async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, st
     threadId: "t", model: "claude-opus-5-6", systemPrompt: "s", prompt, tools: ["web"], functions: [], callTool: async () => ({ ok: true, text: "" }),
     signal: new AbortController().signal, onText: () => {}, ...over,
   });
-  return { run, quota: () => plugin.quota!(), results: () => [...results.values()] };
+  return { run, quota: () => plugin.quota!(), results: () => [...results.values()], conversations: () => conversations };
 }
 
 const fetchPage = (url: string): Turn => ({ tool: "WebFetch", input: { url, prompt: "要約" } });
@@ -137,4 +139,20 @@ test("本物の Claude Code から、API のヘッダーにある枠の残りを
     { label: "5 時間", usedPercent: 37, resetsAt: fiveHour * 1000 },
     { label: "週", usedPercent: 62, resetsAt: week * 1000 },
   ]);
+});
+
+test("道具を使っている途中に届いた利用者の言葉を、同じ答えの中で Claude に渡す", async (t) => {
+  const said = ["やっぱり赤で", null];
+  const api = await fakeApi(t, [{ tool: "mcp__du__shell", input: { command: "ls" } }, { tool: "mcp__du__shell", input: { command: "pwd" } }, "答え"], {}, {
+    tools: [],
+    functions: [{ name: "shell", description: "コマンドを動かす", input: object({ command: string() }) }],
+    incoming: async () => said.shift() ?? null,
+  });
+  const result = await api.run("塗って");
+  assert.ok(result.kind === "answer" && result.text === "答え", JSON.stringify(result));
+  const [first, second, third] = api.conversations();
+  assert.doesNotMatch(first ?? "", /やっぱり赤で/);
+  assert.match(second ?? "", /やっぱり赤で/);
+  assert.match(third ?? "", /やっぱり赤で/);
+  assert.equal(api.conversations().length, 3);
 });

@@ -7,7 +7,7 @@ const SERVER = "du";
 const MAX_TURNS = 200;
 
 /** 中心の道具を、Claude Code に MCP のツールとして渡す。動かすのは、このプロセスの中の callTool。 */
-export function functionOptions({ functions, callTool }: ModelRequest): Options {
+export function functionOptions({ functions, callTool, incoming }: ModelRequest, say: (text: string) => void): Options {
   return {
     mcpServers: {
       [SERVER]: createSdkMcpServer({
@@ -15,7 +15,13 @@ export function functionOptions({ functions, callTool }: ModelRequest): Options 
         // 探さなくても、初めからすべての道具が見えるようにする。
         alwaysLoad: true,
         tools: functions.map(({ name, description, input }) =>
-          tool(name, description, input.shape, async (value) => ({ content: [{ type: "text", text: (await callTool(name, value)).text }] }))),
+          tool(name, description, input.shape, async (value) => {
+            const { text } = await callTool(name, value);
+            // 結果より先に渡す。後から渡すと、モデルが答えを終えた後に届くことがある。
+            const said = await incoming?.();
+            if (said) say(said);
+            return { content: [{ type: "text", text }] };
+          })),
       }),
     },
     allowedTools: functions.map(({ name }) => `mcp__${SERVER}__${name}`),

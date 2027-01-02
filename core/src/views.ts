@@ -1,5 +1,5 @@
 import type { Availability, Tool } from "./ports.ts";
-import type { ApprovalRequest, Message, TaskStep, User } from "./records.ts";
+import type { ApprovalRequest, Channel, Message, Report, TaskStep, User } from "./records.ts";
 
 /** 画面（web/）と受け渡す形。画面はこれを Redis の写しとして持つ。 */
 
@@ -12,12 +12,18 @@ export type ThreadView = {
   title: string;
   createdAt: number;
   updatedAt: number;
+  /** チャンネルの会話だけに付く。 */
+  channelId?: string;
+  role?: "lead" | "work";
+  lastReport?: Report;
   state: ThreadState;
   /** 許可を待っている道具があれば、その期限。 */
   waitingUntil: number | null;
   /** 会話が変わるたびに増える。小さいほうが古い。 */
   revision: number;
 };
+
+export type ChannelView = Channel & { id: string };
 
 export type MessageView = Message & { id: string };
 
@@ -31,10 +37,10 @@ export type Draft = { threadId: string; taskId: string; attempt: number; text: s
 export type TextDelta = Draft & { offset: number };
 
 /** 変化の窓口が最初に流す、いまの全体。メッセージは会話ごとに GET /api/threads/:id で取る。 */
-export type Snapshot = { threads: ThreadView[]; drafts: Draft[] };
+export type Snapshot = { channels: ChannelView[]; threads: ThreadView[]; drafts: Draft[] };
 
-/** 変化の窓口が続けて流す差分。texts、messages、steps、threads の順に当てる。 */
-export type Changes = { texts: TextDelta[]; messages: MessageView[]; steps: StepView[]; threads: ThreadView[] };
+/** 変化の窓口が続けて流す差分。channels、texts、messages、steps、threads の順に当てる。 */
+export type Changes = { channels: ChannelView[]; texts: TextDelta[]; messages: MessageView[]; steps: StepView[]; threads: ThreadView[] };
 
 /** 会話を開いたとき、作ったとき、指示や許可を送ったときに返す。送ったときの messages と steps は、送ったことで変わったものだけ。 */
 export type ThreadDetail = { thread: ThreadView; messages: MessageView[]; steps: StepView[] };

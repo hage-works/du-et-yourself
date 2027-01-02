@@ -79,6 +79,11 @@ export type ModelRequest = {
   functions: readonly ToolSpec[];
   /** 名前と値の確かめ、許可、記録、上限は中心が受け持つ。signal で止められたときだけ例外を投げる。 */
   callTool(name: string, input: unknown): Promise<ToolOutput>;
+  /**
+   * 答えている途中に届いた、利用者の言葉。なければ null。受け取ったら、利用者の発言としてモデルに渡す。
+   * callTool の結果をモデルに渡す前にだけ呼ぶ。そこなら、モデルは必ずもう一度続きを書く。
+   */
+  incoming?(): Promise<string | null>;
   /** 前回の続きから始めるときの値。なければ新しく始める。 */
   resume?: { sessionId: string; costUsd: number };
   signal: AbortSignal;
