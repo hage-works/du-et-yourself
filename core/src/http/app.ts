@@ -1,5 +1,5 @@
 import { getLogger } from "@logtape/logtape";
-import type { Config } from "../config.ts";
+import { mayRead, type Config } from "../config.ts";
 import type { AuthPlugin, ModelPlugin } from "../ports.ts";
 import { readQuotas } from "../quotas.ts";
 import { ID_PATTERN, newId } from "../id.ts";
@@ -170,6 +170,8 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     const { leadBotId = current?.leadBotId ?? config.channels.lead, workBotId = current?.workBotId ?? config.channels.work } = input;
     const known = (id: unknown): id is string => config.bots.some((bot) => bot.id === id);
     if (!known(leadBotId) || !known(workBotId)) throw new HttpError(400, "Bot が見つかりません");
+    const worker = config.bots.find(({ id }) => id === workBotId)!;
+    if (!mayRead(config, worker, leadBotId)) throw new HttpError(400, `司令役の区画の言葉を、別の区画の「${worker.name}」には渡せません。同じ区画の Bot を選んでください`);
     return { name: name.trim(), topic: topic.trim(), leadBotId, workBotId };
   }
 

@@ -28,11 +28,11 @@ for (const [name, from, to] of [
 
 test("道具の設定を読み、Bot には名前を書いた分だけを持たせる", () => {
   const tools = "tools:\n  desk: { plugin: ssh, host: a, approval: { shell: ask, edit_file: off } }\n  hub: { plugin: github }\n";
-  const source = `${tools}${example.replace("tools: [web]", "tools: [web, hub]\n    maxSteps: 7")}`;
+  const source = `${tools}${example.replace("tools: [web]", "tools: [web, hub]\n    maxSteps: 7\n    area: 家")}`;
   const config = parseConfig(source);
   assert.deepEqual(config.tools.desk, { plugin: "ssh", approval: { shell: "ask", edit_file: "off" }, settings: { host: "a" } });
-  assert.deepEqual(config.bots.map(({ tools, toolsets, maxSteps }) => [tools, toolsets, maxSteps]), [[["web"], ["hub"], 7], [[], [], 80]]);
-  for (const [from, to] of [["web, hub", "web, none"], ["shell: ask", "shell: yes"], ["hub: {", "web: {"], ["maxSteps: 7", "maxSteps: 0"]] as const) {
+  assert.deepEqual(config.bots.map(({ tools, toolsets, maxSteps, area }) => [tools, toolsets, maxSteps, area]), [[["web"], ["hub"], 7, "家"], [[], [], 80, undefined]]);
+  for (const [from, to] of [["web, hub", "web, none"], ["shell: ask", "shell: yes"], ["hub: {", "web: {"], ["maxSteps: 7", "maxSteps: 0"], ["area: 家", "area: 3"]] as const) {
     assert.throws(() => parseConfig(source.replace(from, to)), ConfigError, to);
   }
 });
