@@ -30,7 +30,8 @@ const KEEP_SECONDS = 14 * DAY_SECONDS;
 const LIFETIME_MS = DAY_SECONDS * 1000;
 const PREPARE_SECONDS = 600;
 const SAVE_SECONDS = 120;
-const PREPARED = "/tmp/dey-prepared";
+/** 中身を整えた印。作業フォルダーの隣に置く。 */
+const PREPARED = '"../.prepared-$(basename "$PWD")"';
 
 const nameOf = (threadId: string) => `thread-${threadId}`;
 const threadOf = (name: string) => name.replace(/^thread-/, "");

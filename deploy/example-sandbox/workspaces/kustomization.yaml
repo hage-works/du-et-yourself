@@ -1,0 +1,11 @@
+# 会話ごとに Pod を借りる作業環境の見本のうち、作業場の名前空間。REPLACE と書いた所を直す。
+# Kubernetes に agent-sandbox（https://github.com/kubernetes-sigs/agent-sandbox）の v1.0.15 以降が要る。
+# コントローラーは --extensions を付けて動かし、この名前空間を見張らせる。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: du-et-yourself-workspaces
+resources:
+  - namespace.yaml
+  - access.yaml
+  - network-policy.yaml
+  - typescript.yaml

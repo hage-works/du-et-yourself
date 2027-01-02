@@ -12,7 +12,8 @@
     "test": "node --test test/*.test.ts"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./testing": "./test/cluster.ts"
   },
   "dependencies": {
     "@du-et-yourself/core": "workspace:*",

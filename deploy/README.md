@@ -5,7 +5,9 @@ Orchestrator の Pod 2 つと Redis 1 つを、名前空間 `du-et-yourself` に
 | 場所 | 中身 |
 | --- | --- |
 | [`base/`](base/) | どのクラスタでも同じ部分。自分のリポジトリから、コミットを固定して参照する |
-| [`workspace/`](workspace/) | Bot に作業環境を持たせるときに足す部品。外へ出る口になる中継と、通信の制限 |
+| [`workspace/`](workspace/) | 全部の会話が同じ 1 台を使う作業環境を、Bot に持たせるときに足す部品 |
+| [`sandbox/`](sandbox/) | 会話ごとに Pod を借りる作業環境を、Bot に持たせるときに足す部品 |
+| [`relay/`](relay/) | 上の 2 つが使う、外へ出る口（中継） |
 | [`example/`](example/) | 使う側の見本。`config.yaml`、イメージの版、StorageClass を決める |
 
 イメージは [`Dockerfile`](../Dockerfile) から作ります。main に入るたびに、GitHub Actions が `ghcr.io/hage-works/du-et-yourself:<コミットの SHA>` として公開します（amd64 だけ）。[`test-image.sh`](test-image.sh) は、`base/` と同じ制限でイメージを動かし、起動、画面の配信、Claude Code の実行、停止を確かめます。
@@ -46,10 +48,29 @@ Bot がコマンドを動かし、リポジトリを直せるようにすると�
 
 作業環境では、モデルが書いたコマンドがそのまま動きます。だまされても困らないように、鍵を 1 つも置かず、出口を中継だけにします。
 
+置き方は 2 つあります。Kubernetes に [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) を入れられるなら、並行する作業がぶつからない「会話ごとに Pod を借りる」を選びます。
+
+### 1 台を全部の会話で使う
+
 1. 作業環境の Pod を、名前空間 `du-et-yourself` に置く。ラベル `app.kubernetes.io/name: workspace` を付け、sshd を 2222 番で待たせ、同じ名前の Service を作る。中に要るのは bash、coreutils、git と、仕事で使う道具。Kubernetes のトークン、GitHub の鍵、モデルの鍵は置かない。
 2. SSH の鍵を 1 組作り、公開鍵を作業環境に、秘密鍵を Secret `orchestrator` の `WORKSPACE_SSH_KEY` に置く。
 3. GitHub のトークンを、Secret `relay` と Secret `orchestrator` の `GITHUB_TOKEN` に置く。中継は取得と push に、Orchestrator は API に使う。
 4. [`example-workspace/`](example-workspace/) を見本に、作業環境と中継を足す。通してよいリポジトリと宛先は `relay.yaml` に書く。`config.yaml` の `tools` も有効にする。
+
+### 会話ごとに Pod を借りる
+
+Orchestrator は、作業場の名前空間に置いたひな形の Pod を、会話ごとに 1 つ借りて、使い終わったら返します。Orchestrator に渡す権限は、借りることと返すことだけです。Pod を直接作ること、中でコマンドを動かすこと、Secret を読むこと、ひな形を変えることはできません。
+
+1. agent-sandbox の v1.0.15 以降を入れる。コントローラーに `--extensions` を付け、作業場の名前空間を見張らせる。
+2. 作業場のイメージを作る。見本は [`example-sandbox/image/`](example-sandbox/image/)。鍵は入れない。
+3. SSH の鍵を 2 組作る。ホスト鍵と、Orchestrator の公開鍵は、作業場の名前空間の Secret `workspace-sshd`（`ssh_host_ed25519_key`、`authorized_keys`）に、Orchestrator の秘密鍵は Secret `orchestrator` の `WORKSPACE_SSH_KEY` に置く。
+4. GitHub のトークンと `THREAD_PASS_SECRET` を、Secret `relay` と Secret `orchestrator` に置く。
+5. [`example-sandbox/workspaces/`](example-sandbox/workspaces/) を見本に、名前空間、権限、通信の制限、上限、種類ごとのひな形を置く。
+6. [`example-sandbox/orchestrator/`](example-sandbox/orchestrator/) を見本に、中継と、Kubernetes の API への通信を足す。`config.yaml` には `tools.yaml` の中身を書く。
+
+CI は、この見本を使い捨ての Kubernetes にそのまま置いて、借りる、守られる、消えても戻る、上限で入れ替わる、を確かめます（[`orchestrator/cluster/run.sh`](../orchestrator/cluster/run.sh)）。
+
+### 中継
 
 中継は、`branchPrefix` で始まるブランチを作ることと進めることだけを通し、main への push、タグ、ブランチの削除は断る。それでも、GitHub の側で main を保護しておく。
 

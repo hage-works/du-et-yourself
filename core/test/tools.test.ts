@@ -364,3 +364,27 @@ test("途中で受け取った指示は、Pod が落ちても、引き取った 
   await store.submit(thread, id, [{ table: "messages", id, data: { threadId: thread, role: "decision", text: "許可しました", stepId: randomUUID(), createdAt: Date.now() } }]);
   assert.deepEqual(await store.takeIncoming(second), []);
 });
+
+test("道具の後片付けは、答えを書く前に 1 回だけ行い、伝えることがあれば答えに添える。裏で続けることは、止めるときに終える", async (t) => {
+  const store = await connect(t);
+  const events: string[] = [];
+  const plugin: ToolPlugin = {
+    ...desk(),
+    async settle(threadId) {
+      events.push(`片付け ${(await store.viewThreads([threadId]))[0]!.state}`);
+      if (events.length === 2) throw new Error("だめ");
+      return events.length === 1 ? "（残せない変更があります）" : null;
+    },
+    start: () => { events.push("始め"); return async () => void events.push("終わり"); },
+  };
+  const worker = await start(t, store, async () => answer("はい"), plugin);
+  assert.deepEqual(events.splice(0), ["始め"]);
+  const thread = await say(store, "A");
+  await until("答え", async () => (await stateOf(store, thread)) === "idle");
+  // 片付けに失敗しても、答えは届く。
+  await say(store, "B", thread);
+  await until("答え", async () => (await texts(store, thread, "bot")).length === 2);
+  assert.deepEqual(await texts(store, thread, "bot"), ["はい\n\n（残せない変更があります）", "はい"]);
+  await worker.drain();
+  assert.deepEqual(events, ["片付け running", "片付け running", "終わり"]);
+});

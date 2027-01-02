@@ -96,8 +96,22 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | プラグイン | 道具 | 初めの扱い |
 | --- | --- | --- |
 | `ssh` | `shell`（コマンドを動かす）、`read_file`、`write_file`、`edit_file`。SSH でつなぐ作業環境の、会話ごとの作業フォルダーで動く | 尋ねずに動かす |
+| `agent-sandbox` | `ssh` と同じ 4 つと、`choose_workspace`（種類を選ぶ。種類が 2 つ以上のときだけ）。会話ごとに Kubernetes から借りた Pod で動く | 尋ねずに動かす |
 | `github` | `github_read`（`repositories` に書いたリポジトリの API を読む） | 尋ねずに動かす |
 | | `create_pull_request` | 許可を尋ねる |
+
+### 会話ごとに借りる作業場（agent-sandbox）
+
+`ssh` は 1 台の機械を会話ごとのフォルダーで分けて使い、`agent-sandbox` は会話ごとに Pod を 1 つ借ります。並行する作業が、道具の版、ポート、メモリを取り合いません。置き方は [`deploy/README.md`](../deploy/README.md) にあります。
+
+| 動き | しくみ |
+| --- | --- |
+| 借りる | 会話が作業環境の道具を初めて使うとき。Kubernetes に頼むのは、クラスタに置いたひな形の Pod を 1 つ借りること（SandboxClaim を作ること）だけ |
+| 返す | 30 分（`idleMinutes`）動いていないとき。許可を待っている間も返す。返し忘れても、借りてから 24 時間で Kubernetes が消す |
+| 上限（`max`）に達したとき | 一番長く動いていない会話の作業場を返して借りる。全部動いていれば空くまで待ち、20 分（`waitMinutes`）で諦める。`channels.parallel` を同じ数にすると、スレッドはモデルを呼ぶ前に列で待つ |
+| push していない変更 | 1 回答え終えるたびに、コミット、コミットしていない変更、枝を Redis に写し、次に借りたときに戻す。14 日で消す。`.gitignore` の対象とリポジトリの外のファイルは写さない |
+| 変更が 5 MB を超えたとき | 写せないので返さず、答えに添えて利用者に伝える |
+| push できる枝 | 環境変数に書いた `{pass}` が会話ごとの合言葉になり、中継が照らす。通すのは、`duet/<会話の短い名前>/` で始まるブランチだけ |
 
 ### 許可
 
@@ -155,7 +169,8 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | `LOGIN_PASSWORD_<利用者の id>` | 秘密。認証に `password` を選んだときだけ使う。利用者ごとに 1 つ。id は大文字にする（`alice` なら `LOGIN_PASSWORD_ALICE`）。12 文字以上。ほかで使っていないものにする |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |
 | `LLAMA_SERVER_API_KEY` | 秘密。モデルに `llama-server` を選んだときだけ使う。llama-server の `--api-key` と同じ値 |
-| `WORKSPACE_SSH_KEY` | 秘密。道具に `ssh` を選んだときだけ使う。作業環境に入るための SSH の秘密鍵（ファイルの全体） |
+| `THREAD_PASS_SECRET` | 秘密。`agent-sandbox` の `environment` で `{pass}` を使うときだけ要る。会話ごとの合言葉のもと。中継と同じ値にする。乱数で作る（例: `openssl rand -hex 32`） |
+| `WORKSPACE_SSH_KEY` | 秘密。道具に `ssh` か `agent-sandbox` を選んだときだけ使う。作業環境に入るための SSH の秘密鍵（ファイルの全体） |
 | `GITHUB_TOKEN` | 秘密。道具に `github` を選んだときだけ使う。中継（`relay/`）にも同じ名前で渡す。`repositories` に書いたリポジトリを読み、PR を作れればよい |
 | `GOOGLE_SERVICE_ACCOUNT_KEY` | 秘密。本体に `sheets` を選んだときだけ使う。Google のサービスアカウントの鍵（JSON の全体）。作り方は [`plugins/sheets/README.md`](../plugins/sheets/README.md) |
 | `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |

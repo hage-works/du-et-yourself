@@ -15,3 +15,12 @@ configMapGenerator:
   - name: relay-config
     files:
       - relay.yaml
+patches:
+  # 作業環境は DNS を引けないので、中継の IP を決めておき、hostAliases に同じ値を書く。クラスタの Service の範囲から、空いている IP を選ぶ
+  - target:
+      kind: Service
+      name: relay
+    patch: |-
+      - op: add
+        path: /spec/clusterIP
+        value: REPLACE

@@ -1,6 +1,7 @@
-# Bot に作業環境を持たせるときに足す部品。作業環境の Pod そのものは、使う側で用意する（../README.md）。
+# 会話が同じ 1 台を使う作業環境を、Bot に持たせるときに足す部品。作業環境の Pod そのものは、使う側で用意する（../README.md）。
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
+components:
+  - ../relay
 resources:
-  - relay.yaml
   - network-policy.yaml

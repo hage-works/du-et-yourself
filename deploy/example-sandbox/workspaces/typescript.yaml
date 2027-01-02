@@ -1,0 +1,84 @@
+# 作業場の種類 1 つ。種類を増やすときは、このファイルを写し、config.yaml の kinds にも足す。
+# ひな形と置き場。Pod は、Orchestrator が借りたときにだけ作られる（replicas を増やすと、その数だけ先に作って待たせる）。
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: typescript
+spec:
+  replicas: 0
+  sandboxTemplateRef:
+    name: typescript
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: typescript
+spec:
+  # 通信は network-policy.yaml で決める
+  networkPolicyManagement: Unmanaged
+  podTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: workspace
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # DNS を引けないので、中継の名前をここに書く。IP は、../orchestrator/kustomization.yaml で決めた中継の Service の clusterIP
+      hostAliases:
+        - ip: REPLACE
+          hostnames: [relay]
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: workspace
+          # 2222 番で sshd を動かし、bash、git と、仕事で使う道具が入ったイメージ。見本は ../image/Dockerfile
+          image: REPLACE
+          ports:
+            - name: ssh
+              containerPort: 2222
+          securityContext:
+            # sshd は root で始まり、利用者に切り替わる。中で root には戻れない
+            allowPrivilegeEscalation: false
+          readinessProbe:
+            tcpSocket:
+              port: ssh
+            periodSeconds: 2
+            failureThreshold: 90
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: work
+              mountPath: /workspace
+            # sshd のホスト鍵。置く場所は、イメージに合わせる
+            - name: host-key
+              mountPath: /etc/workspace-sshd/host
+              readOnly: true
+            # Orchestrator の公開鍵。Secret のフォルダーはだれでも書ける印が付き、sshd が拒むので、ファイル 1 つだけを置く
+            - name: authorized-keys
+              mountPath: /etc/workspace-sshd/authorized_keys
+              subPath: authorized_keys
+              readOnly: true
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 20Gi
+        # ほかの人が読める鍵は、sshd が使わない
+        - name: host-key
+          secret:
+            secretName: workspace-sshd
+            defaultMode: 0400
+            items:
+              - key: ssh_host_ed25519_key
+                path: ssh_host_ed25519_key
+        - name: authorized-keys
+          secret:
+            secretName: workspace-sshd
+            defaultMode: 0444
+            items:
+              - key: authorized_keys
+                path: authorized_keys

@@ -51,10 +51,8 @@ async function start(t: TestContext, over: Partial<PlacesOptions> = {}) {
     return { places, plugin, call, sh };
   };
   const local = (script: string) => execFileSync("bash", ["-euc", script], { cwd: root, env: { ...process.env, ...who } }).toString();
-  /** 新しい機械に替わったことにする。代わりの sshd は 1 つなので、作業フォルダーと印を消す。 */
-  const wipe = () => void local("rm -rf work /tmp/dey-prepared");
-  wipe();
-  t.after(() => rm("/tmp/dey-prepared", { force: true }));
+  /** 新しい機械に替わったことにする。代わりの sshd は 1 つなので、作業フォルダーを消す。 */
+  const wipe = () => void local("rm -rf work");
   return { cluster, values, busy, create, local, wipe, ...create() };
 }
 

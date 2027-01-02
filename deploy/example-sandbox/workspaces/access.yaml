@@ -1,0 +1,22 @@
+# Orchestrator ができるのは、下のひな形の Pod を借りることと、返すことだけ。Pod、Secret、ひな形には触れない。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: borrow-workspaces
+rules:
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxclaims]
+    verbs: [create, delete, get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: borrow-workspaces
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: borrow-workspaces
+subjects:
+  - kind: ServiceAccount
+    name: orchestrator
+    namespace: du-et-yourself

@@ -31,6 +31,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # DNS を引けないので、中継の名前をここに書く。IP は、kustomization.yaml で決めた中継の Service の clusterIP
+      hostAliases:
+        - ip: REPLACE
+          hostnames: [relay]
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
