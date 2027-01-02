@@ -21,6 +21,7 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
 | `plugins/password/` | Auth plugin: a username and password for each user |
 | `orchestrator/` | The program that runs in the cluster. Puts the core and the plugins together |
+| `orchestrator/eval/` | Evaluation: runs tasks to measure whether the home LLM can finish work by using tools, with the same model plugin, tools, approvals, and relay as production |
 | `relay/` | The only way out of the machine the bots work on. Holds the GitHub token so that machine does not have to |
 | `web/` | Web UI. A static export of Next.js, served by the Orchestrator |
 | `deploy/` | Kubernetes manifests (kustomize) |
