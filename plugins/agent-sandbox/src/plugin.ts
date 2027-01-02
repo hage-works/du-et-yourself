@@ -15,20 +15,22 @@ export type SandboxOptions = {
   environment: Record<string, string>;
   /** 合言葉のもと。environment で {pass} を使わなければ null。 */
   secret: string | null;
+  /** 合言葉に入れる、中継の設定の範囲の名前。分けていなければ空の文字。 */
+  scope: string;
   guide: string;
 };
 
 const KEEP = `- 機械は、この会話だけのもの。しばらく使わないと返し、次に使うときに新しい機械を借りる。git のリポジトリの中の変更は、push していなくても戻る。.gitignore の対象、リポジトリの外のファイル、入れた道具、動かしていたサーバーは消える。`;
 
 /** 会話ごとに Kubernetes から Pod を 1 つ借りる作業環境。借りるのは、道具を初めて使うとき。 */
-export function agentSandbox({ places, kinds, login, environment, secret, guide }: SandboxOptions): ToolPlugin {
+export function agentSandbox({ places, kinds, login, environment, secret, scope, guide }: SandboxOptions): ToolPlugin {
   const remote = new Remote({
     ...login,
     locate: (threadId, signal) => places.locate(threadId, signal),
     environment: (threadId) => Object.fromEntries(Object.entries(environment).map(([name, value]) => [name, value
       .replaceAll("{threadId}", threadId)
       .replaceAll("{thread}", shortName(threadId))
-      .replaceAll("{pass}", () => passOf(secret!, threadId))])),
+      .replaceAll("{pass}", () => passOf(secret!, threadId, scope))])),
   });
   places.remote = remote;
   const { tools, guide: how } = desk(remote, [KEEP, ...(kinds.length > 1 ? [choices(kinds)] : []), guide].filter((text) => text !== "").join("\n"));

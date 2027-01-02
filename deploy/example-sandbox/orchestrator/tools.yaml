@@ -18,9 +18,12 @@ tools:
     # 作業場の sshd の公開鍵
     hostKey: ssh-ed25519 REPLACE
     workspace: /workspace
+    # relay.yaml の scopes の名前。この道具を持つ Bot は、その範囲のことだけができる。
+    # 範囲ごとに道具を分け、別の Bot に持たせる（namespace と max は同じにする。上限は、合わせて数える）
+    scope: app
     # コマンドに渡す環境変数。{threadId}、{thread}、{pass} は、会話ごとの値に置き換わる
     environment:
-      HTTPS_PROXY: http://relay:8081
+      HTTPS_PROXY: http://{threadId}:{pass}@relay:8081
       NO_PROXY: relay
       BRANCH_PREFIX: duet/{thread}/
       GIT_CONFIG_COUNT: 2

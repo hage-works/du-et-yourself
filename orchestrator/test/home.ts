@@ -53,7 +53,7 @@ export async function startHome(t: Cleanup, { borrowed = false, shared, busy }: 
   const apiUrl = await listen(t, api);
 
   const relayUrl = await listen(t, createRelay(
-    { upstream: await fakeGithub(t, root), token: TOKEN, read: [], write: ["octo/app"], branchPrefix: "duet/", ...(borrowed && { passSecret: TOKEN }) }, { hosts: [] },
+    { upstream: await fakeGithub(t, root), token: TOKEN, passSecret: borrowed ? TOKEN : undefined, config: { branchPrefix: "duet/", scopes: { "": { read: [], write: ["octo/app"], hosts: [] } } } },
   ));
   const sshd = await startSshd();
   t.after(() => sshd.stop());
