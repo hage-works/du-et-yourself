@@ -298,7 +298,8 @@ export class Worker {
     const startedAt = Date.now();
     // 前の試みが途中で落ちていたら、そのセッションは使わず、保存済みの会話から作り直す。
     const resume = claim.attempt === 1 && thread.resume?.plugin === plugin.name ? thread.resume : undefined;
-    const missing = bot.tools.filter((tool) => !plugin.tools.includes(tool));
+    const native = bot.tools.filter((tool) => plugin.tools.includes(tool));
+    const missing = bot.tools.filter((tool) => !native.includes(tool) && !this.toolbox.standIns(bot).includes(tool));
     const context = await contextOf(this.store, thread);
     const reporting: Reporting = { report: null };
     const memory = memoryContext(thread, messages, claim);
@@ -308,7 +309,7 @@ export class Worker {
       ...memoryTools({ store: this.store, claim, config: this.config, bot, context: memory, messages }),
     ];
     const guide = context && (await channelGuide(this.store, context));
-    const functions = [...own, ...this.toolbox.specs(bot)];
+    const functions = [...own, ...this.toolbox.specs(bot, native)];
     const steps = await this.store.listSteps(claim.threadId);
     const interrupted = closeInterrupted(steps, claim.taskId);
     if (interrupted.length > 0) await this.store.writeAs(claim, interrupted);
@@ -316,10 +317,10 @@ export class Worker {
     const request = (from: Thread["resume"]): ModelRequest => ({
       threadId: claim.threadId,
       model,
-      systemPrompt: systemPromptOf({ bot, tools: this.toolbox.guide(bot), memory: remembered, missing, channel: guide }),
+      systemPrompt: systemPromptOf({ bot, tools: this.toolbox.guide(bot, native), memory: remembered, missing, channel: guide }),
       prompt: (claim.attempt > 1 && steps.some((step) => step.taskId === claim.taskId) ? `${INTERRUPTED}\n\n` : "")
         + buildPrompt(messages, claim.messageIds, from === undefined, steps, claim.noteIds),
-      tools: bot.tools.filter((tool) => plugin.tools.includes(tool)),
+      tools: native,
       functions,
       callTool: tools.call,
       incoming: async () => {

@@ -53,7 +53,7 @@ if (backing) {
 }
 const plugins = createModels(config, context);
 const toolbox = new Toolbox(config, createTools(config, context));
-const models = new ModelCatalog(store, config, plugins);
+const models = new ModelCatalog(store, config, plugins, toolbox.standIns());
 const worker = new Worker(store, config, plugins, {}, models, toolbox);
 const flusher = backing && new Flusher(store, backing);
 const siteDirectory = process.env.SITE_DIR;

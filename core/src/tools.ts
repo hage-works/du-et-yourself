@@ -2,7 +2,7 @@ import { getLogger } from "@logtape/logtape";
 import type { BotConfig, Config } from "./config.ts";
 import { newId } from "./id.ts";
 import { MEMORY_TOOLS } from "./memory.ts";
-import type { Approval, PluginTool, ToolOutput, ToolPlugin, ToolSpec } from "./ports.ts";
+import type { Approval, PluginTool, Tool, ToolOutput, ToolPlugin, ToolSpec } from "./ports.ts";
 import type { NewRecord, StepState, TaskStep } from "./records.ts";
 import { LostLeaseError, type Claim, type RedisStore } from "./redis/store.ts";
 import { ConfigError } from "./settings.ts";
@@ -33,12 +33,11 @@ export const TOOL_INSTRUCTIONS = `道具の使い方:
 const RESERVED = ["start_thread", "send_to_thread", "stop_thread", "read_thread", "report", ...MEMORY_TOOLS];
 
 /** Bot が使える道具 1 つ。approval は、設定を当てた後の扱い。 */
-type BotTool = { tool: PluginTool; approval: Approval };
+type BotTool = { tool: PluginTool; approval: Approval; toolset: string };
 
 /** 設定に書いた道具を、Bot ごとに引けるようにする。 */
 export class Toolbox {
   private readonly tools = new Map<string, Map<string, BotTool>>();
-  private readonly guides = new Map<string, string>();
   private readonly plugins: ReadonlyMap<string, ToolPlugin>;
 
   /** plugins は、設定の tools の名前から引く。設定の書き間違いは、ここで断る。 */
@@ -62,22 +61,33 @@ export class Toolbox {
           const setting = approval[tool.name] ?? tool.approval;
           if (setting === "off") continue;
           if (tools.has(tool.name)) throw new ConfigError(`Bot「${bot.id}」の道具 ${tool.name} が、2 つの tools にあります`);
-          tools.set(tool.name, { tool, approval: setting });
+          tools.set(tool.name, { tool, approval: setting, toolset: name });
         }
       }
       this.tools.set(bot.id, tools);
-      const guides = bot.toolsets.flatMap((name) => plugins.get(name)!.guide ?? []);
-      this.guides.set(bot.id, tools.size === 0 ? "" : [TOOL_INSTRUCTIONS, ...guides].join("\n\n"));
     }
   }
 
-  specs(bot: BotConfig): ToolSpec[] {
-    return [...this.toolsOf(bot).values()].map(({ tool }) => tool);
+  /** native は、答えるモデルの提供元が備えている道具のうち、この Bot に持たせたもの。代わりの道具は渡さない。 */
+  specs(bot: BotConfig, native: readonly Tool[] = []): ToolSpec[] {
+    return [...this.toolsOf(bot).values()].filter(({ toolset }) => !this.replaced(toolset, native)).map(({ tool }) => tool);
   }
 
   /** モデルへの指示に足す文。道具がなければ空。 */
-  guide(bot: BotConfig): string {
-    return this.guides.get(bot.id) ?? "";
+  guide(bot: BotConfig, native: readonly Tool[] = []): string {
+    const used = new Set([...this.toolsOf(bot).values()].map(({ toolset }) => toolset).filter((name) => !this.replaced(name, native)));
+    if (used.size === 0) return "";
+    return [TOOL_INSTRUCTIONS, ...[...used].flatMap((name) => this.plugins.get(name)?.guide ?? [])].join("\n\n");
+  }
+
+  /** 提供元の道具のうち、代わりがあるもの。bot を書けば、その Bot に持たせた分だけ。 */
+  standIns(bot?: BotConfig): Tool[] {
+    return (bot?.toolsets ?? [...this.plugins.keys()]).flatMap((name) => this.plugins.get(name)?.standsInFor ?? []);
+  }
+
+  private replaced(toolset: string, native: readonly Tool[]): boolean {
+    const tool = this.plugins.get(toolset)?.standsInFor;
+    return tool !== undefined && native.includes(tool);
   }
 
   find(bot: BotConfig, name: string): BotTool | undefined {
@@ -162,7 +172,7 @@ export class ToolRun {
       return this.close(`1 つの指示で道具を使える回数（${bot.maxSteps} 回）に達しました。道具を使うのをやめ、ここまでにしたことと残っていることを書いて、答えを終えてください。`);
     }
     const mine = own.find((tool) => tool.name === name);
-    const found: BotTool | undefined = mine ? { tool: mine, approval: "run" } : toolbox.find(bot, name);
+    const found: Pick<BotTool, "tool" | "approval"> | undefined = mine ? { tool: mine, approval: "run" } : toolbox.find(bot, name);
     if (!found) return { ok: false, text: `${name} という道具はありません。使えるのは ${[...own, ...toolbox.specs(bot)].map((spec) => spec.name).join("、")} です。` };
     const { tool, approval } = found;
     const parsed = tool.input.safeParse(raw);
@@ -225,7 +235,7 @@ async function execute(
   let output: ToolOutput;
   let state: StepState;
   try {
-    output = await tool.run(input, { threadId: claim.threadId, signal });
+    output = await tool.run(input, { threadId: claim.threadId, signal, instructions: () => instructionsIn(store, claim.threadId) });
     state = output.ok ? "done" : "failed";
   } catch (error) {
     const reason = signal.aborted ? "利用者が止めました" : error instanceof Error ? error.message : String(error);
@@ -239,6 +249,10 @@ async function execute(
     table: "task_steps", id, data: { ...step, state, output: clip(output.text, OUTPUT_CHARS), finishedAt: Date.now() },
   }]);
   return { ok: output.ok, text: clip(output.text, MODEL_CHARS) };
+}
+
+async function instructionsIn(store: RedisStore, threadId: string): Promise<string[]> {
+  return (await store.listMessages(threadId)).filter(({ data }) => data.role === "user" || data.role === "lead").map(({ data }) => data.text);
 }
 
 const UNKNOWN = "途中で返事が途切れたので、行われたかどうか分かりません。もう一度行わず、読むだけの道具か利用者への質問で確かめてください。";

@@ -152,7 +152,7 @@ async function script(t: TestContext, turns: (string | { name: string; arguments
   return { url, bodies };
 }
 
-const functions = [{ name: "look", description: "見る", input: object({ text: string().describe("何を") }) }];
+const functions = [{ name: "look", description: "見る", input: object({ text: string().max(60_000).describe("何を") }) }];
 
 test("呼ばれた道具の結果を渡して続け、次の指示では、そのやり取りの続きから始める", async (t) => {
   const { url, bodies } = await script(t, [{ name: "look", arguments: '{"text":"空"}' }, "晴れです", "そうです"]);

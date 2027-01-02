@@ -1,6 +1,6 @@
 import type { RedisStore } from "./redis/store.ts";
 import type { Config } from "./config.ts";
-import type { Availability, ModelPlugin } from "./ports.ts";
+import type { Availability, ModelPlugin, Tool } from "./ports.ts";
 import { today } from "./time.ts";
 import type { ModelView } from "./views.ts";
 
@@ -12,12 +12,15 @@ export class ModelCatalog {
   private readonly store: RedisStore;
   private readonly config: Config;
   private readonly plugins: Map<string, ModelPlugin>;
+  private readonly standIns: readonly Tool[];
   private readonly checks = new Map<string, { at: number; result: Promise<Availability> }>();
 
-  constructor(store: RedisStore, config: Config, plugins: Map<string, ModelPlugin>) {
+  /** standIns は、提供元が備えていなくても、道具のプラグインが代わりをするもの。 */
+  constructor(store: RedisStore, config: Config, plugins: Map<string, ModelPlugin>, standIns: readonly Tool[] = []) {
     this.store = store;
     this.config = config;
     this.plugins = plugins;
+    this.standIns = standIns;
   }
 
   async list(): Promise<ModelView[]> {
@@ -33,7 +36,7 @@ export class ModelCatalog {
         name,
         model: model.model,
         description: model.description ?? null,
-        tools: this.plugins.get(name)?.tools ?? [],
+        tools: [...new Set([...(this.plugins.get(name)?.tools ?? []), ...this.standIns])],
         used,
         limit: model.maxRunsPerDay,
         availability,

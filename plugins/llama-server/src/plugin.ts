@@ -213,8 +213,12 @@ async function callTool(request: ModelRequest, call: ToolCall): Promise<ToolOutp
   return request.callTool(call.function.name, input);
 }
 
+/**
+ * 長さの上限は渡さない。llama-server は道具の値の形を文法に直して守らせるが、長い文字列の上限があると、文法が大きくなりすぎて、要求の全体を断る。
+ * 上限は、道具を動かす前に中心が確かめ、超えていればモデルに伝える。
+ */
 function describe({ name, description, input }: ToolSpec): object {
-  const { $schema: _version, ...parameters } = toJSONSchema(input, { io: "input" });
+  const { $schema: _version, ...parameters } = toJSONSchema(input, { io: "input", override: ({ jsonSchema }) => void delete jsonSchema.maxLength });
   return { type: "function", function: { name, description, parameters } };
 }
 
