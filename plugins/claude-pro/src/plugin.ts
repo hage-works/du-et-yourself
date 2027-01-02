@@ -1,13 +1,14 @@
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { query, type Options, type SDKMessage, type SessionStore } from "@anthropic-ai/claude-agent-sdk";
+import { query, type Options, type SDKMessage, type SDKUserMessage, type SessionStore } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "node:crypto";
 import { getLogger } from "@logtape/logtape";
 import type { ModelPlugin, ModelRequest, ModelResult, SharedState } from "@du-et-yourself/core/ports";
 import type { Usage } from "@du-et-yourself/core/records";
 import type { Quota } from "@du-et-yourself/core/views";
 import { functionOptions } from "./functions.ts";
+import { Input } from "./input.ts";
 import { quotaFrom, toMillis } from "./quota.ts";
 import { WEB_INSTRUCTIONS, webOptions } from "./web.ts";
 
@@ -20,7 +21,7 @@ export type ClaudeOptions = {
   /** 最後に届いた枠の残りを置く。どの Pod が答えても、同じ残りを見せる。 */
   shared: Pick<SharedState, "get" | "set">;
   /** テストで差し替える。 */
-  start?: (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+  start?: (params: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
 };
 
 /** Claude Pro の利用枠で、Claude Agent SDK から Claude を呼ぶ。 */
@@ -35,12 +36,16 @@ export function claudePro({ oauthToken, sessions, shared, start = query }: Claud
       await mkdir(cwd, { recursive: true });
       const abort = new AbortController();
       const onAbort = () => abort.abort();
+      const input = new Input(request.prompt);
       request.signal.addEventListener("abort", onAbort, { once: true });
       try {
         request.signal.throwIfAborted();
-        const messages = start({ prompt: request.prompt, options: optionsFor(request, oauthToken, sessions, home, cwd, abort) });
-        return await collect(messages, request, (quota) => saveQuota(shared, quota));
+        const messages = start({
+          prompt: request.functions.length > 0 ? input : request.prompt, options: optionsFor(request, oauthToken, sessions, home, cwd, abort, input.say),
+        });
+        return await collect(messages, request, (quota) => saveQuota(shared, quota), () => input.close());
       } finally {
+        input.close();
         request.signal.removeEventListener("abort", onAbort);
         await rm(home, { recursive: true, force: true });
       }
@@ -64,9 +69,10 @@ async function saveQuota(shared: ClaudeOptions["shared"], quota: Quota): Promise
 
 function optionsFor(
   request: ModelRequest, oauthToken: string, sessions: SessionStore, home: string, cwd: string, abort: AbortController,
+  say: (text: string) => void,
 ): Options {
   const web = request.tools.includes("web") ? webOptions() : null;
-  const functions = request.functions.length > 0 ? functionOptions(request) : null;
+  const functions = request.functions.length > 0 ? functionOptions(request, say) : null;
   return {
     model: request.model,
     systemPrompt: web ? `${request.systemPrompt}\n\n${WEB_INSTRUCTIONS}` : request.systemPrompt,
@@ -97,6 +103,7 @@ function optionsFor(
 
 async function collect(
   messages: AsyncIterable<SDKMessage>, request: ModelRequest, onQuota: (quota: Quota) => Promise<void>,
+  onResult: () => void,
 ): Promise<ModelResult> {
   let limited: { resetsAt?: number } | undefined;
   let mirrorFailed = false;
@@ -124,6 +131,7 @@ async function collect(
         log.warn("セッションの写しが欠けました。次は保存済みの会話から作り直します");
       } else if (message.type === "result") {
         result = message;
+        onResult();
       }
     }
   } catch (error) {

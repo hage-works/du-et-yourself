@@ -101,8 +101,8 @@ spec:
               cpu: 100m
               memory: 512Mi
             limits:
-              # 答えている会話ごとに Claude Code のプロセスが 1 つ動く。同時に 2 つまで。
-              memory: 2Gi
+              # 答えている会話ごとに Claude Code のプロセスが 1 つ動く。スレッドに 2 つ、利用者に答える会話に 1 つまで。
+              memory: 3Gi
           volumeMounts:
             - name: config
               mountPath: /etc/du-et-yourself

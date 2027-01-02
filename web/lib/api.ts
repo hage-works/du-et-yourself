@@ -1,5 +1,5 @@
 import type { ModelChoice } from "@du-et-yourself/core/records";
-import type { BotView, ModelView, Status, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
+import type { BotView, ChannelView, ModelView, Status, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
 
 /** Orchestrator が断った。つながらなかったときの例外とは区別する。 */
 export class ApiError extends Error {
@@ -22,12 +22,18 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
   throw new ApiError(response.status, error ?? `Orchestrator が ${response.status} を返しました`);
 }
 
+export type ChannelInput = { name: string; topic: string; leadBotId?: string; workBotId?: string };
+
 export const api = {
   bots: () => request<BotView[]>("bots"),
   models: () => request<ModelView[]>("models"),
   status: () => request<Status>("status"),
   thread: (id: string) => request<ThreadDetail>(`threads/${id}`),
   createThread: (input: { threadId: string; botId: string; id: string; text: string; choice: ModelChoice }) => request<ThreadDetail>("threads", input),
+  createChannel: (input: ChannelInput & { id: string; leadThreadId: string }) => request<ChannelView>("channels", input),
+  updateChannel: (id: string, input: ChannelInput) => request<ChannelView>(`channels/${id}`, input),
+  /** 司令役を通さずに、チャンネルにスレッドを起こす。 */
+  startThread: (channelId: string, input: { threadId: string; id: string; text: string; choice?: ModelChoice }) => request<ThreadDetail>(`channels/${channelId}/threads`, input),
   addMessage: (threadId: string, input: { id: string; text: string; choice: ModelChoice }) => request<ThreadDetail>(`threads/${threadId}/messages`, input),
   /** ログインを終える。次に画面を開くと、ログインから始まる。 */
   logOut: async () => {

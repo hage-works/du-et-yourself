@@ -183,6 +183,8 @@ async function converse(
         added.push({ role: "tool", tool_call_id: call.id, content: outputs[i]?.text ?? "渡された値が JSON として読めないので、動かしていません。値を短くするか、分けて、もう一度呼んでください。" });
       }
       if (broken >= MAX_BROKEN_CALLS) return failed("道具に渡す値を、続けて正しく書けませんでした");
+      const said = await request.incoming?.();
+      if (said) added.push({ role: "user", content: said });
       continue;
     }
 

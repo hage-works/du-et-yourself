@@ -42,10 +42,10 @@ export async function loadSite(directory: string): Promise<Site> {
   };
 }
 
-/** URL のパスを、書き出したファイルの名前に読み替える。会話の ID は、ブラウザが URL から読む。 */
+/** URL のパスを、書き出したファイルの名前に読み替える。会話とチャンネルの ID は、ブラウザが URL から読む。 */
 export function fileFor(pathname: string): string {
   if (pathname === "/") return "/index.html";
-  const path = pathname.replace(/^\/chat\/[0-9a-f-]{36}(?=$|\.txt$|\/__next)/, "/chat");
+  const path = pathname.replace(/^\/(chat|channel)\/[0-9a-f-]{36}(?=$|\.txt$|\/__next)/, "/$1");
   return extname(path) === "" ? `${path}.html` : path;
 }
 

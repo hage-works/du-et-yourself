@@ -4,11 +4,13 @@ import { useLiveQuery } from "@tanstack/react-db";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { QuotaView, Status, ThreadState } from "@du-et-yourself/core/views";
+import type { QuotaView, Status } from "@du-et-yourself/core/views";
 import { api, reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
+import { NEED_LABELS, needOf } from "../lib/channels.ts";
 import { leftOf, nameOfWindow } from "../lib/quota.ts";
-import { connectionStore, startReplica, threads } from "../lib/replica.ts";
+import { channels, connectionStore, startReplica, threads } from "../lib/replica.ts";
+import { ThreadState } from "./thread-state.tsx";
 
 const subscribeNothing = () => () => {};
 
@@ -46,44 +48,79 @@ function App({ children }: { children: ReactNode }) {
   );
 }
 
-export const STATE_LABELS: Record<Exclude<ThreadState, "idle">, string> = {
-  queued: "順番待ち",
-  running: "答えています",
-  stopping: "停止しています",
-};
-
 function Sidebar({ pathname, status }: { pathname: string; status: Status | null }) {
   const { data, isReady } = useLiveQuery({
     query: (q) => q.from({ thread: threads }).orderBy(({ thread }) => thread.updatedAt, "desc"),
   });
+  const { data: places } = useLiveQuery({
+    query: (q) => q.from({ channel: channels }).orderBy(({ channel }) => channel.createdAt),
+  });
   const { nameOf } = useBots();
+  const now = Date.now();
+  const needing = data.flatMap((thread) => {
+    const need = needOf(thread, now);
+    return need ? [{ thread, need }] : [];
+  });
+  const openChannel = data.find(({ id }) => pathname === `/chat/${id}`)?.channelId;
+  const plain = data.filter((thread) => thread.channelId === undefined);
+  const channelName = (id: string | undefined) => places.find((channel) => channel.id === id)?.name;
   return (
-    <nav className="sidebar" aria-label="会話">
+    <nav className="sidebar" aria-label="チャンネルと会話">
       <div className="sidebar-head">
         <span className="brand">Du et Yourself</span>
-        <Link href="/" className="button" aria-current={pathname === "/" ? "page" : undefined}>新しい会話</Link>
       </div>
-      <ul className="threads">
-        {data.map((thread) => (
-          <li key={thread.id}>
-            <Link
-              href={`/chat/${thread.id}`}
-              prefetch={false}
-              aria-current={pathname === `/chat/${thread.id}` ? "page" : undefined}
-            >
-              <span className="thread-title">{thread.title}</span>
-              <span className="meta">
-                {nameOf(thread.botId)}
-                {thread.state !== "idle" && <strong>{STATE_LABELS[thread.state]}</strong>}
-                {thread.waitingUntil !== null && thread.waitingUntil > Date.now() && <strong className="asking">許可待ち</strong>}
-              </span>
-            </Link>
-          </li>
-        ))}
-        {isReady && data.length === 0 && <li className="meta empty">会話はまだありません</li>}
-      </ul>
+      <div className="lists">
+        {needing.length > 0 && (
+          <section>
+            <h2>あなたを待っています</h2>
+            <ul className="threads">
+              {needing.map(({ thread, need }) => (
+                <Item key={thread.id} href={`/chat/${thread.id}`} pathname={pathname} title={thread.title}>
+                  {channelName(thread.channelId) ?? nameOf(thread.botId)}<strong className="asking">{NEED_LABELS[need]}</strong>
+                </Item>
+              ))}
+            </ul>
+          </section>
+        )}
+        <section>
+          <h2>チャンネル <Link href="/channel/new" aria-current={pathname === "/channel/new" ? "page" : undefined}>作る</Link></h2>
+          <ul className="threads">
+            {places.map((channel) => {
+              const active = data.filter((thread) => thread.channelId === channel.id && thread.state !== "idle").length;
+              return (
+                <Item key={channel.id} href={`/channel/${channel.id}`} pathname={openChannel === channel.id ? `/channel/${channel.id}` : pathname} title={channel.name}>
+                  {active > 0 && <strong className="busy">進行中 {active}</strong>}
+                </Item>
+              );
+            })}
+            {isReady && places.length === 0 && <li className="meta empty">チャンネルはまだありません</li>}
+          </ul>
+        </section>
+        <section>
+          <h2>会話 <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>新しい会話</Link></h2>
+          <ul className="threads">
+            {plain.map((thread) => (
+              <Item key={thread.id} href={`/chat/${thread.id}`} pathname={pathname} title={thread.title}>
+                {nameOf(thread.botId)}<ThreadState thread={thread} />
+              </Item>
+            ))}
+            {isReady && plain.length === 0 && <li className="meta empty">会話はまだありません</li>}
+          </ul>
+        </section>
+      </div>
       {status && <StatusPanel status={status} />}
     </nav>
+  );
+}
+
+function Item({ href, pathname, title, children }: { href: string; pathname: string; title: string; children: ReactNode }) {
+  return (
+    <li>
+      <Link href={href} prefetch={false} aria-current={pathname === href ? "page" : undefined}>
+        <span className="thread-title">{title}</span>
+        <span className="meta">{children}</span>
+      </Link>
+    </li>
   );
 }
 

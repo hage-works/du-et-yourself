@@ -31,6 +31,7 @@ export const config: Config = {
   models: { fake: { plugin: "claude-pro", model: "fake-model", maxRunsPerDay: 100, settings: {} } },
   bots: [{ id: "bot", name: "Bot", llm: "fake", systemPrompt: "test", tools: ["web"], toolsets: [], maxSteps: 80 }],
   tools: {},
+  channels: { lead: "bot", work: "bot" },
   store: { plugin: "none", settings: {} },
   auth: { plugin: "none", settings: {} },
 };

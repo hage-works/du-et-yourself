@@ -36,7 +36,7 @@ export function NewThread() {
         disabled={botId === undefined || choice === null}
         onSend={(text) => {
           const threadId = safeRandomUUID();
-          send({ id: safeRandomUUID(), threadId, botId: botId!, text, choice: choice! });
+          send({ id: safeRandomUUID(), threadId, start: { botId: botId! }, text, choice: choice! });
           router.push(`/chat/${threadId}`);
         }}
       >

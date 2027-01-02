@@ -94,13 +94,21 @@ export function changesResponse(
 async function takeSnapshot(store: RedisStore): Promise<Snapshot> {
   const threads = await store.viewThreads(await store.recentThreadIds(MAX_THREADS));
   const active = threads.filter((thread) => thread.state === "running" || thread.state === "stopping");
-  return { threads, drafts: await store.viewDrafts(active.map((thread) => thread.id)) };
+  const now = Date.now();
+  const asking = threads.filter(({ waitingUntil }) => waitingUntil !== null && waitingUntil > now);
+  const [channels, waiting, drafts] = await Promise.all([
+    store.listChannels(),
+    Promise.all(asking.map(({ id }) => store.waitingStep(id))),
+    store.viewDrafts(active.map(({ id }) => id)),
+  ]);
+  return { channels, threads, waiting: waiting.filter((step) => step !== null), drafts };
 }
 
 async function resolveChanges(store: RedisStore, changes: Change[]): Promise<Changes> {
-  const idsOf = (type: "threads" | "messages" | "steps") =>
+  const idsOf = (type: "channels" | "threads" | "messages" | "steps") =>
     [...new Set(changes.flatMap((change) => (change.type === type ? [change.id] : [])))];
-  const [messages, steps, threads] = await Promise.all([
+  const [channels, messages, steps, threads] = await Promise.all([
+    store.viewChannels(idsOf("channels")),
     store.viewMessages(idsOf("messages")), store.viewSteps(idsOf("steps")), store.viewThreads(idsOf("threads")),
   ]);
   const texts = changes.flatMap((change) => {
@@ -108,5 +116,5 @@ async function resolveChanges(store: RedisStore, changes: Change[]): Promise<Cha
     const { type: _type, ...delta } = change;
     return [delta];
   });
-  return { texts, messages, steps, threads };
+  return { channels, texts, messages, steps, threads };
 }

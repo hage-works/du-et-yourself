@@ -34,6 +34,11 @@ bots:
       あなたは利用者の技術の相談相手です。結論を先に書き、その後に理由を書いてください。
       確かめていないことは、確かめていないと書いてください。
 
+# チャンネルを作るときに初めに選ばれている Bot。lead は司令役、work はスレッドで作業する。書かなければ、どちらも bots の 1 つ目。
+channels:
+  lead: secretary
+  work: engineer
+
 # Bot に持たせる道具。使う Bot の tools に、ここの名前を足す（例: tools: [workspace, github]）。
 # どのモデルでも使える。使い方と、許可の尋ね方は orchestrator/README.md の「Bot に持たせる道具」。
 # tools:

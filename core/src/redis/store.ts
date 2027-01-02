@@ -1,6 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import { createClient } from "redis";
-import type { Draft, MessageView, StepView, TextDelta, ThreadState, ThreadView } from "../views.ts";
+import type { ChannelView, Draft, MessageView, StepView, TextDelta, ThreadState, ThreadView } from "../views.ts";
 import type { SharedState } from "../ports.ts";
 import type { NewRecord, StoredRecord, TableName, Tables, Thread } from "../records.ts";
 import { keysFor, type Keys } from "./keys.ts";
@@ -17,6 +17,10 @@ export type Claim = {
   taskId: string;
   attempt: number;
   stopped: boolean;
+  /** work は、チャンネルのスレッド。 */
+  queue: "front" | "work";
+  /** 指示に添えるメッセージ。前に答えた後に届いた、スレッドの報告。 */
+  noteIds: string[];
   messageIds: string[];
 };
 
@@ -30,7 +34,7 @@ export type OutboxEntry = { entryId: string; record: StoredRecord };
 
 /** 変化の列の 1 件。threads、messages、steps は、変わったものの ID だけを持つ。 */
 export type Change =
-  | { type: "threads" | "messages" | "steps"; id: string }
+  | { type: "channels" | "threads" | "messages" | "steps"; id: string }
   | ({ type: "text" } & TextDelta);
 
 /** 変化の列の先頭。まだ何も流れていないことを表す。 */
@@ -43,8 +47,15 @@ type IndexEntry = { key: string; score: number };
 
 function indexOf(record: NewRecord): IndexEntry[] {
   switch (record.table) {
-    case "threads":
-      return [{ key: "threads", score: record.data.updatedAt }];
+    case "channels":
+      return [{ key: "channels", score: record.data.createdAt }];
+    case "threads": {
+      const { updatedAt, channelId, role } = record.data;
+      return [
+        { key: "threads", score: updatedAt },
+        ...(channelId !== undefined && role === "work" ? [{ key: `channel:${channelId}:threads`, score: updatedAt }] : []),
+      ];
+    }
     case "messages":
       return [{ key: `thread:${record.data.threadId}:messages`, score: record.data.createdAt }];
     case "task_steps":
@@ -56,8 +67,10 @@ function indexOf(record: NewRecord): IndexEntry[] {
   }
 }
 
-/** 許可を待っている間だけ、会話の状態にも残す。 */
-function waitingOf(record: NewRecord): { thread?: string; waitingUntil?: number } {
+/** 会話の状態にも残すもの。許可は待っている間だけ、どちらの列に並ぶかはいつも。 */
+function laneOf(record: NewRecord): { thread?: string; waitingUntil?: number; queue?: string; deliver?: string } {
+  if (record.table === "threads") return record.data.role === "work" ? { queue: "work" } : {};
+  if (record.table === "messages") return { thread: record.data.threadId, ...(record.deliver && { deliver: record.deliver }) };
   if (record.table !== "approvals") return {};
   const { threadId, state, expiresAt } = record.data;
   return { thread: threadId, ...(state === "waiting" && { waitingUntil: expiresAt }) };
@@ -70,7 +83,7 @@ function encode(records: NewRecord[]): string {
       id: record.id,
       json: JSON.stringify(record.data),
       index: indexOf(record),
-      ...waitingOf(record),
+      ...laneOf(record),
     })),
   );
 }
@@ -123,6 +136,18 @@ export class RedisStore {
   /** 更新の新しい順に、会話の ID を返す。 */
   async recentThreadIds(limit: number): Promise<string[]> {
     return this.client.zRange(this.keys.threads, 0, limit - 1, { REV: true });
+  }
+
+  /** 作った順に返す。 */
+  async listChannels(): Promise<ChannelView[]> {
+    return this.viewChannels(await this.client.zRange(this.keys.channels, 0, -1));
+  }
+
+  /** チャンネルのスレッドを、更新の新しい順に返す。 */
+  async channelThreads(channelId: string, limit: number): Promise<{ id: string; data: Thread; state: ThreadState }[]> {
+    const ids = await this.client.zRange(this.keys.channelThreads(channelId), 0, limit - 1, { REV: true });
+    const states = new Map((await this.viewThreads(ids)).map(({ id, state }) => [id, state]));
+    return (await this.getMany("threads", ids)).map((row) => ({ ...row, state: states.get(row.id) ?? "idle" }));
   }
 
   async listMessages(threadId: string) {
@@ -179,14 +204,24 @@ export class RedisStore {
     return reply === 1 ? "accepted" : reply === 0 ? "duplicate" : "conflict";
   }
 
-  async claim(newTaskId: string, leaseMs: number): Promise<Claim | null> {
+  /** 会話とチャンネルを、指示なしで作る。同じ ID の記録がどれか 1 つでもあれば、何もせず false。 */
+  async create(records: NewRecord[]): Promise<boolean> {
+    return (await this.script(scripts.CREATE, this.keys.prefix, encode(records))) === 1;
+  }
+
+  /** work を false にすると、チャンネルのスレッドは取らない。 */
+  async claim(newTaskId: string, leaseMs: number, work = true): Promise<Claim | null> {
     for (;;) {
-      const reply = (await this.script(scripts.CLAIM, this.keys.prefix, leaseMs, newTaskId)) as (string | number)[] | null;
+      const reply = (await this.script(scripts.CLAIM, this.keys.prefix, leaseMs, newTaskId, work ? 1 : 0)) as (string | number)[] | null;
       if (!reply) return null;
-      const [threadId, fence, taskId, attempt, stop, ...messageIds] = reply.map(String);
+      const [threadId, fence, taskId, attempt, stop, queue, notes, ...ids] = reply.map(String);
       // 取る直前に「停止」で空になった会話。次を取る。
       if (!threadId || !fence || !taskId) continue;
-      return { threadId, fence, taskId, attempt: Number(attempt), stopped: stop === "1", messageIds };
+      const noteCount = Number(notes);
+      return {
+        threadId, fence, taskId, attempt: Number(attempt), stopped: stop === "1", queue: queue === "work" ? "work" : "front",
+        noteIds: ids.slice(0, noteCount), messageIds: ids.slice(noteCount),
+      };
     }
   }
 
@@ -201,6 +236,18 @@ export class RedisStore {
     return (await this.fenced(scripts.RENEW, claim, leaseMs)) === "stop" ? "stop" : "ok";
   }
 
+  /**
+   * 答えている途中に届いた指示を、いまの回で受け取る。許可への返事が混じっていれば、次の回に任せて何も受け取らない。
+   * 受け取った指示は、この Pod が落ちても、引き取った Pod がもう一度渡す。
+   */
+  async takeIncoming(claim: Claim): Promise<MessageView[]> {
+    const ids = await this.client.lRange(this.keys.inbox(claim.threadId), 0, -1);
+    if (ids.length === 0) return [];
+    const messages = await this.viewMessages(ids);
+    if (messages.length !== ids.length || messages.some(({ role }) => role !== "user" && role !== "lead")) return [];
+    return (await this.fenced(scripts.TAKE, claim, ...ids)) === "ok" ? messages : [];
+  }
+
   /** タスクを持っていない Pod が書く。ほかの Pod が同時に書くことのない記録だけに使う。 */
   async write(records: NewRecord[]): Promise<void> {
     if (records.length > 0) await this.script(scripts.WRITE, this.keys.prefix, encode(records));
@@ -210,8 +257,9 @@ export class RedisStore {
     await this.fenced(scripts.WRITE_FENCED, claim, encode(records));
   }
 
-  async finish(claim: Claim, records: NewRecord[]): Promise<void> {
-    await this.fenced(scripts.FINISH, claim, encode(records));
+  /** unheard を真にすると、添えたメッセージを、次に答える回にもう一度添える。 */
+  async finish(claim: Claim, records: NewRecord[], unheard = false): Promise<void> {
+    await this.fenced(scripts.FINISH, claim, encode(records), unheard ? 1 : 0);
   }
 
   /** stopped は、止めるものがあれば true。dropped は、始める前に取り消した指示。 */
@@ -240,9 +288,15 @@ export class RedisStore {
   async viewThreads(ids: string[]): Promise<ThreadView[]> {
     const rows = (await this.script(scripts.VIEW_THREADS, this.keys.prefix, ...ids)) as [string, string, ThreadState, string, string][];
     return rows.map(([id, json, state, revision, waitingUntil]) => {
-      const { botId, title, createdAt, updatedAt } = JSON.parse(json) as Thread;
-      return { id, botId, title, createdAt, updatedAt, state, revision: Number(revision), waitingUntil: waitingUntil ? Number(waitingUntil) : null };
+      const { botId, title, createdAt, updatedAt, channelId, role, lastReport } = JSON.parse(json) as Thread;
+      return {
+        id, botId, title, createdAt, updatedAt, ...(channelId !== undefined && { channelId }), ...(role && { role }), ...(lastReport && { lastReport }), state, revision: Number(revision), waitingUntil: waitingUntil ? Number(waitingUntil) : null,
+      };
     });
+  }
+
+  async viewChannels(ids: string[]): Promise<ChannelView[]> {
+    return (await this.getMany("channels", ids)).map(({ id, data }) => ({ id, ...data }));
   }
 
   async viewMessages(ids: string[]): Promise<MessageView[]> {
@@ -288,7 +342,7 @@ export class RedisStore {
             offset: Number(message.offset),
             text: message.text!,
           }
-        : { type: message.type as "threads" | "messages" | "steps", id: message.id! },
+        : { type: message.type as "channels" | "threads" | "messages" | "steps", id: message.id! },
     );
     return { position: entries.at(-1)!.id, changes };
   }
@@ -344,7 +398,7 @@ export class RedisStore {
   async restore(records: StoredRecord[]): Promise<void> {
     const rows = records.map((record) => {
       const parsed = { table: record.table, id: record.id, data: JSON.parse(record.json) } as NewRecord;
-      return { ...record, index: indexOf(parsed), ...waitingOf(parsed) };
+      return { ...record, index: indexOf(parsed), ...laneOf(parsed) };
     });
     await this.script(scripts.RESTORE, this.keys.prefix, JSON.stringify(rows));
   }

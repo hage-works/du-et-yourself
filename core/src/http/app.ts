@@ -3,11 +3,13 @@ import type { Config } from "../config.ts";
 import type { AuthPlugin, ModelPlugin } from "../ports.ts";
 import { readQuotas } from "../quotas.ts";
 import { ID_PATTERN, newId } from "../id.ts";
-import type { ApprovalRequest, Message, ModelChoice, NewRecord, TaskStep, Thread, User } from "../records.ts";
+import type { ApprovalRequest, Channel, Message, ModelChoice, NewRecord, TaskStep, Thread, User } from "../records.ts";
 import type { ModelCatalog } from "../models.ts";
 import { today } from "../time.ts";
-import type { BotView, Status, ThreadDetail, ThreadView } from "../views.ts";
+import type { BotView, ChannelView, Status, ThreadDetail, ThreadView } from "../views.ts";
 import { NotDurableError, type RedisStore } from "../redis/store.ts";
+import { newChannel } from "../channels.ts";
+import { stopThread } from "../stop.ts";
 import { changesResponse } from "./changes.ts";
 import type { Site } from "./site.ts";
 
@@ -31,6 +33,8 @@ export type AppOptions = {
 };
 
 const MAX_TEXT = 100_000;
+/** チャンネルの目的と決まり。毎回モデルに渡すので、長くしすぎない。 */
+const MAX_TOPIC = 4_000;
 
 class HttpError extends Error {
   readonly status: number;
@@ -93,7 +97,7 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     }
     if (rest.length > 0) throw new HttpError(404, "見つかりません");
     if (id === undefined) {
-      if (resource === "bots" && method === "GET") return json(config.bots.map(({ id, name, llm }): BotView => ({ id, name, llm })));
+      if (resource === "bots" && method === "GET") return json(bots());
       if (resource === "models" && method === "GET") return json(await models.list());
       if (resource === "status" && method === "GET") return json(await status(user));
       if (resource === "changes" && method === "GET") {
@@ -103,6 +107,12 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
         );
       }
       if (resource === "threads" && method === "POST") return json(await createThread(await body(request), user), 201);
+      if (resource === "channels" && method === "POST") return json(await createChannel(await body(request), user), 201);
+    } else if (resource === "channels") {
+      const channel = ID_PATTERN.test(id) ? await store.get("channels", id) : null;
+      if (!channel) throw new HttpError(404, "チャンネルが見つかりません");
+      if (action === undefined && method === "POST") return json(await updateChannel(id, channel, await body(request)));
+      if (action === "threads" && method === "POST") return json(await createThread(await body(request), user, { channelId: id, botId: channel.workBotId }), 201);
     } else if (resource === "threads") {
       if (!ID_PATTERN.test(id)) throw new HttpError(404, "見つかりません");
       const [thread] = await store.viewThreads([id]);
@@ -127,6 +137,12 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     }
   }
 
+  function bots(): BotView[] {
+    return config.bots.map(({ id, name, llm }) => (
+      { id, name, llm, usualFor: (["lead", "work"] as const).filter((role) => config.channels[role] === id) }
+    ));
+  }
+
   async function status(user: User | null): Promise<Status> {
     const day = today();
     const [backlog, memoryUse, runs, quotas] = await Promise.all([
@@ -147,16 +163,52 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     return { thread, messages: messages.map(({ id, data }) => ({ id, ...data })), steps };
   }
 
+  function channelFields(input: Record<string, unknown>, current?: Channel): Pick<Channel, "name" | "topic" | "leadBotId" | "workBotId"> {
+    const { name = current?.name, topic = current?.topic ?? "" } = input;
+    if (typeof name !== "string" || name.trim() === "" || name.length > 60) throw new HttpError(400, "name に、60 文字までの名前を書いてください");
+    if (typeof topic !== "string" || topic.length > MAX_TOPIC) throw new HttpError(400, `topic は ${MAX_TOPIC} 文字までです`);
+    const { leadBotId = current?.leadBotId ?? config.channels.lead, workBotId = current?.workBotId ?? config.channels.work } = input;
+    const known = (id: unknown): id is string => config.bots.some((bot) => bot.id === id);
+    if (!known(leadBotId) || !known(workBotId)) throw new HttpError(400, "Bot が見つかりません");
+    return { name: name.trim(), topic: topic.trim(), leadBotId, workBotId };
+  }
+
+  async function createChannel(input: Record<string, unknown>, user: User | null): Promise<ChannelView> {
+    const { id, leadThreadId } = input;
+    for (const value of [id, leadThreadId]) {
+      if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new HttpError(400, "id と leadThreadId に UUID を入れてください");
+    }
+    const created = await store.create(newChannel(id as string, leadThreadId as string, channelFields(input), user));
+    const [channel] = await store.viewChannels([id as string]);
+    // 返事が届かずに、同じものをもう一度送ってきたときは、前に作ったものを返す。
+    if (channel?.leadThreadId !== leadThreadId) throw new HttpError(409, "同じ ID のチャンネルか会話がすでにあります");
+    await store.confirmDurable();
+    if (created) log.info("チャンネルを作りました", { channelId: id, userId: user?.id });
+    return channel!;
+  }
+
+  /** 司令役の Bot は変えない。会話の続きが、別の Bot の指示で答えられてしまうため。 */
+  async function updateChannel(id: string, channel: Channel, input: Record<string, unknown>): Promise<ChannelView> {
+    const fields = channelFields({ ...input, leadBotId: channel.leadBotId }, channel);
+    const updatedAt = Date.now();
+    await store.write([{ table: "channels", id, data: { ...channel, ...fields, updatedAt } }]);
+    await store.confirmDurable();
+    return { id, ...channel, ...fields, updatedAt };
+  }
+
   /** 最初の指示と一緒に会話を作る。ここより後に会話の記録を書くのは、タスクを取った Pod だけ。 */
-  async function createThread(input: Record<string, unknown>, user: User | null) {
-    const bot = config.bots.find((candidate) => candidate.id === input.botId);
+  async function createThread(input: Record<string, unknown>, user: User | null, inChannel?: { channelId: string; botId: string }) {
+    const bot = config.bots.find((candidate) => candidate.id === (inChannel?.botId ?? input.botId));
     if (!bot) throw new HttpError(400, "Bot が見つかりません");
     const { threadId } = input;
     if (typeof threadId !== "string" || !ID_PATTERN.test(threadId)) throw new HttpError(400, "threadId に UUID を入れてください");
     const { id, text } = instruction(input);
     const choice = modelChoice(input.choice);
     const now = Date.now();
-    const thread: Thread = { botId: bot.id, title: titleOf(text), createdAt: now, updatedAt: now, ...(user && { createdBy: user }) };
+    const thread: Thread = {
+      botId: bot.id, title: titleOf(text), createdAt: now, updatedAt: now, ...(user && { createdBy: user }),
+      ...(inChannel && { channelId: inChannel.channelId, role: "work" }),
+    };
     await submit(threadId, id, text, choice, user, [{ table: "threads", id: threadId, data: thread }]);
     return accepted(threadId, id);
   }
@@ -224,12 +276,7 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
 
   async function stop(threadId: string, user: User | null) {
     log.info("停止を受け付けました", { threadId, userId: user?.id });
-    const { dropped } = await store.stop(threadId);
-    // 始める前に取り消した指示が許可への返事なら、許可されたことも行わない。
-    const undone = await store.viewSteps((await store.viewMessages(dropped)).flatMap((message) => message.stepId ?? []));
-    await store.write(undone.filter(({ state }) => state === "waiting").map(({ id, approval: _approval, ...step }) => ({
-      table: "task_steps", id, data: { ...step, state: "stopped", finishedAt: Date.now() },
-    })));
+    await stopThread(store, threadId);
     await store.confirmDurable();
     return (await store.viewThreads([threadId]))[0];
   }

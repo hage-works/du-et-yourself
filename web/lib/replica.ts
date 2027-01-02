@@ -2,8 +2,8 @@ import {
   createCollection, localOnlyCollectionOptions, type Collection, type CollectionConfig, type SyncConfig,
 } from "@tanstack/react-db";
 import type { ModelChoice } from "@du-et-yourself/core/records";
-import type { Changes, Draft, MessageView, Snapshot, StepView, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
-import { api, ApiError, reasonOf } from "./api.ts";
+import type { Changes, ChannelView, Draft, MessageView, Snapshot, StepView, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
+import { api, ApiError, reasonOf, type ChannelInput } from "./api.ts";
 import { applyDelta } from "./draft.ts";
 import { progressOf } from "./steps.ts";
 
@@ -75,10 +75,12 @@ const threadTable = new SyncedTable<ThreadView>("threads", (thread) => thread.id
     applyThreads([thread]);
   },
 });
+const channelTable = new SyncedTable<ChannelView>("channels", (channel) => channel.id);
 const messageTable = new SyncedTable<MessageView>("messages", (message) => message.id);
 const stepTable = new SyncedTable<StepView>("steps", (step) => step.id);
 const draftTable = new SyncedTable<Draft>("drafts", (draft) => draft.threadId);
 
+export const channels = channelTable.collection;
 export const threads = threadTable.collection;
 export const messages = messageTable.collection;
 export const steps = stepTable.collection;
@@ -88,8 +90,8 @@ export const drafts = draftTable.collection;
 export type Outgoing = {
   id: string;
   threadId: string;
-  /** 新しい会話の最初の指示なら、話す相手の Bot。 */
-  botId: string | null;
+  /** 新しい会話の最初の指示なら、どこに始めるか。 */
+  start: { botId: string } | { channelId: string } | null;
   text: string;
   choice: ModelChoice;
   createdAt: number;
@@ -108,6 +110,10 @@ export type Loaded = { threadId: string; state: "loading" | "ready" | "missing" 
 export const loaded = createCollection(
   localOnlyCollectionOptions({ id: "loaded", getKey: (row: Loaded) => row.threadId }),
 );
+
+function applyChannels(rows: ChannelView[]): void {
+  channelTable.apply(rows.filter((row) => row.updatedAt >= (channelTable.rows.get(row.id)?.updatedAt ?? 0)));
+}
 
 function applyThreads(rows: ThreadView[]): void {
   threadTable.apply(rows.filter((row) => row.revision >= (threadTable.rows.get(row.id)?.revision ?? 0)));
@@ -140,6 +146,7 @@ function applyDetail({ thread, messages, steps }: ThreadDetail): void {
 }
 
 function applyChanges(changes: Changes): void {
+  applyChannels(changes.channels);
   const next = new Map<string, Draft | undefined>();
   const draftOf = (threadId: string) => (next.has(threadId) ? next.get(threadId) : draftTable.rows.get(threadId));
   for (const delta of changes.texts) next.set(delta.threadId, applyDelta(draftOf(delta.threadId), delta));
@@ -184,10 +191,10 @@ export async function openThread(threadId: string, retry = false): Promise<void>
 
 // 画面からの操作
 
-export function send(row: Pick<Outgoing, "id" | "threadId" | "botId" | "text" | "choice">): void {
+export function send(row: Pick<Outgoing, "id" | "threadId" | "start" | "text" | "choice">): void {
   outgoing.insert({ ...row, createdAt: Date.now(), error: null, unanswered: false });
   // 新しい会話には、ほかに取るべきメッセージがない。
-  if (row.botId !== null) setLoaded({ threadId: row.threadId, state: "ready", error: null });
+  if (row.start !== null) setLoaded({ threadId: row.threadId, state: "ready", error: null });
   void deliver(row.id);
 }
 
@@ -198,9 +205,13 @@ export function resend(id: string): void {
 }
 
 async function deliver(id: string): Promise<void> {
-  const { threadId, botId, text, choice } = outgoing.get(id)!;
+  const { threadId, start, text, choice } = outgoing.get(id)!;
   try {
-    applyDetail(botId === null ? await api.addMessage(threadId, { id, text, choice }) : await api.createThread({ threadId, botId, id, text, choice }));
+    applyDetail(
+      start === null ? await api.addMessage(threadId, { id, text, choice })
+        : "botId" in start ? await api.createThread({ threadId, botId: start.botId, id, text, choice })
+        : await api.startThread(start.channelId, { threadId, id, text, choice }),
+    );
     outgoing.delete(id);
   } catch (error) {
     outgoing.update(id, (draft) => {
@@ -213,6 +224,15 @@ async function deliver(id: string): Promise<void> {
 /** 許可を待っている道具に返事をする。Redis に記録できなければ、失敗の理由で reject する。 */
 export async function decide(stepId: string, decision: "approve" | "reject"): Promise<void> {
   applyDetail(await api.decide(stepId, decision));
+}
+
+/** チャンネルを作る。Redis に記録できなければ、失敗の理由で reject する。 */
+export async function createChannel(ids: { id: string; leadThreadId: string }, input: ChannelInput): Promise<void> {
+  applyChannels([await api.createChannel({ ...ids, ...input })]);
+}
+
+export async function updateChannel(id: string, input: ChannelInput): Promise<void> {
+  applyChannels([await api.updateChannel(id, input)]);
 }
 
 /** 停止する。Redis に記録できなければ、失敗の理由で reject する。 */
@@ -246,7 +266,7 @@ const SILENCE_MS = 40_000;
 
 /** 写しを保つ。戻り値を呼ぶとやめる。 */
 export function startReplica(): () => void {
-  for (const table of [threadTable, messageTable, stepTable, draftTable]) table.start();
+  for (const table of [channelTable, threadTable, messageTable, stepTable, draftTable]) table.start();
 
   let source: EventSource | undefined;
   let position: string | null = null;
@@ -342,9 +362,10 @@ async function applySnapshot(snapshot: Snapshot): Promise<void> {
   });
   const others = loaded.toArray.map((row) => row.threadId).filter((id) => id !== viewing);
   if (others.length > 0) loaded.delete(others);
+  channelTable.replace(snapshot.channels);
   threadTable.replace(snapshot.threads);
   messageTable.replace(detail?.messages ?? []);
-  stepTable.replace(detail?.steps ?? []);
+  stepTable.replace([...new Map([...snapshot.waiting, ...(detail?.steps ?? [])].map((step) => [step.id, step])).values()]);
   dropArrived();
   draftTable.replace(snapshot.drafts);
   if (detail) applyThreads([detail.thread]);

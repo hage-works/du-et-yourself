@@ -12,20 +12,45 @@ export type Thread = {
   createdBy?: User;
   /** モデルのプラグインが会話を再開するための値。空なら、保存済みのメッセージから作り直す。 */
   resume?: ModelResume;
+  /** チャンネルの会話だけに付く。lead は司令役との会話、work はそこから起きたスレッド。 */
+  channelId?: string;
+  role?: "lead" | "work";
+  /** 終わったら、司令役を呼んで続きをさせる。 */
+  callLead?: true;
+  lastReport?: Report;
 };
+
+/** 同じ目的の作業を集める場所。司令役との会話が 1 つあり、作業はスレッドに分けて進める。 */
+export type Channel = {
+  name: string;
+  /** 目的と決まり。このチャンネルのどの会話でも、モデルに伝える。 */
+  topic: string;
+  leadThreadId: string;
+  /** 司令役と、スレッドで作業する Bot。 */
+  leadBotId: string;
+  workBotId: string;
+  createdAt: number;
+  updatedAt: number;
+  createdBy?: User;
+};
+
+/** done は終わった、question は利用者に聞かないと進めない、blocked は進められない。 */
+export type ReportKind = "done" | "question" | "blocked";
+
+export type Report = { kind: ReportKind; summary: string; at: number };
 
 export type ModelResume = { plugin: string; sessionId: string; costUsd: number };
 
-/** どのモデルに答えさせるか。人が指すか、AI に選ばせる。 */
-export type ModelChoice = { by: "person"; llm: string } | { by: "ai" };
+/** どのモデルに答えさせるか。人か司令役が指すか、AI に選ばせる。 */
+export type ModelChoice = { by: "person" | "lead"; llm: string } | { by: "ai" };
 
 /** 答えたモデルと、それを選んだのがだれか。default は、選ばずに送られた指示を Bot の llm で答えたとき。 */
-export type AnsweredBy = { llm: string; model: string; chosenBy: "person" | "ai" | "default"; reason?: string };
+export type AnsweredBy = { llm: string; model: string; chosenBy: "person" | "lead" | "ai" | "default"; reason?: string };
 
 export type Message = {
   threadId: string;
-  /** decision は、道具を動かす許可への、利用者の返事。 */
-  role: "user" | "bot" | "notice" | "decision";
+  /** decision は、道具を動かす許可への、利用者の返事。lead は、司令役からスレッドへの説明。report は、スレッドからチャンネルへの報告。 */
+  role: "user" | "bot" | "notice" | "decision" | "lead" | "report";
   text: string;
   /** 指示を書いた人。認証を使わない設定で書いた指示と、Bot の答えにはない。 */
   author?: User;
@@ -35,6 +60,10 @@ export type Message = {
   choice?: ModelChoice;
   /** decision に付く。どの道具への返事か。 */
   stepId?: string;
+  /** report に付く。どのスレッドの報告か。 */
+  report?: { threadId: string; title: string; kind: ReportKind };
+  /** 司令役が渡した、利用者の発言の写しに付く。元のメッセージの ID。 */
+  copiedFrom?: string;
   /** Bot の答えに付く。 */
   answeredBy?: AnsweredBy;
 };
@@ -114,6 +143,7 @@ export type Usage = {
 };
 
 export type Tables = {
+  channels: Channel;
   threads: Thread;
   messages: Message;
   tasks: Task;
@@ -124,11 +154,14 @@ export type Tables = {
 
 export type TableName = keyof Tables;
 
-export const TABLE_NAMES: readonly TableName[] = ["threads", "messages", "tasks", "llm_calls", "task_steps", "approvals"];
+export const TABLE_NAMES: readonly TableName[] = ["channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals"];
 
-/** 書き込む記録。版の番号は Redis が付ける。 */
+/**
+ * 書き込む記録。版の番号は Redis が付ける。
+ * メッセージに deliver を付けると、その会話にも届ける。inbox は、次の指示として答えさせる。notes は、次に答える回に添える。
+ */
 export type NewRecord = {
-  [T in TableName]: { table: T; id: string; data: Tables[T] };
+  [T in TableName]: { table: T; id: string; data: Tables[T]; deliver?: T extends "messages" ? "inbox" | "notes" : never };
 }[TableName];
 
 /** 版の付いた記録。本体のプラグインはこれを受け取る。 */

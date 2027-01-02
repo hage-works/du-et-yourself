@@ -2,14 +2,21 @@
 
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 
-type Props = { label: string; disabled?: boolean; onSend: (text: string) => void; children?: ReactNode };
+type Props = {
+  label: string;
+  disabled?: boolean;
+  onSend: (text: string) => void;
+  /** 送信とは別の送り方。 */
+  another?: { label: string; onSend: (text: string) => void };
+  children?: ReactNode;
+};
 
-export function Composer({ label, disabled = false, onSend, children }: Props) {
+export function Composer({ label, disabled = false, onSend, another, children }: Props) {
   const [text, setText] = useState("");
   const ready = !disabled && text.trim() !== "";
-  const submit = () => {
+  const submit = (deliver = onSend) => {
     if (!ready) return;
-    onSend(text);
+    deliver(text);
     setText("");
   };
   const onKeyDown = (event: KeyboardEvent) => {
@@ -31,6 +38,7 @@ export function Composer({ label, disabled = false, onSend, children }: Props) {
           onKeyDown={onKeyDown}
           autoFocus
         />
+        {another && <button type="button" disabled={!ready} onClick={() => submit(another.onSend)}>{another.label}</button>}
         <button type="submit" disabled={!ready}>送信</button>
       </div>
       {children}

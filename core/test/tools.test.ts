@@ -326,3 +326,41 @@ test("長い結果は、初めと終わりを残す", () => {
   const text = clip(`初め${"x".repeat(5_000)}終わり`, 200);
   assert.ok(text.length === 200 && text.startsWith("初め") && text.endsWith("終わり"));
 });
+
+test("答えている途中に届いた指示は、道具の結果と一緒にモデルに渡す。次の回では繰り返さない", async (t) => {
+  const store = await connect(t);
+  const prompts: string[] = [];
+  const heard: (string | null)[] = [];
+  let thread = "";
+  await start(t, store, async ({ prompt, callTool, incoming }) => {
+    prompts.push(prompt);
+    await callTool("look", { text: "一" });
+    heard.push(await incoming!());
+    await say(store, "やっぱり赤で", thread);
+    await callTool("look", { text: "二" });
+    heard.push(await incoming!(), await incoming!());
+    return answer("塗った");
+  });
+  thread = await say(store, "塗って");
+  await until("終了", async () => (await texts(store, thread, "bot")).length === 1);
+  await until("終了", idle(store, thread));
+  assert.deepEqual(prompts, ["塗って"]);
+  assert.deepEqual([heard[0], heard[2]], [null, null]);
+  assert.match(heard[1]!, /途中で[^]*やっぱり赤で$/);
+});
+
+test("途中で受け取った指示は、Pod が落ちても、引き取った Pod がもう一度渡す。許可への返事は途中で受け取らない", async (t) => {
+  const store = await connect(t);
+  const thread = await say(store, "A");
+  const first = (await store.claim(randomUUID(), 1))!;
+  await say(store, "B", thread);
+  assert.deepEqual((await store.takeIncoming(first)).map(({ text }) => text), ["B"]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = (await store.claim(randomUUID(), 60_000))!;
+  assert.equal(second.attempt, 2);
+  assert.equal(second.messageIds.length, 2);
+  await assert.rejects(async () => { await say(store, "C", thread); await store.takeIncoming(first); });
+  const id = randomUUID();
+  await store.submit(thread, id, [{ table: "messages", id, data: { threadId: thread, role: "decision", text: "許可しました", stepId: randomUUID(), createdAt: Date.now() } }]);
+  assert.deepEqual(await store.takeIncoming(second), []);
+});

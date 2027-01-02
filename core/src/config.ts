@@ -49,6 +49,8 @@ export type Config = {
   models: Record<string, ModelConfig>;
   /** Bot に持たせる道具。bots の tools に名前を書いた Bot だけが使える。 */
   tools: Record<string, ToolsetConfig>;
+  /** チャンネルを作るときに選ばれている、司令役と、スレッドで作業する Bot。 */
+  channels: { lead: string; work: string };
   /** 本体。 */
   store: PluginChoice;
   /** 画面と /api を開く人の確かめ方。書き忘れて開けたままにしないよう、none も明示して書かせる。 */
@@ -60,7 +62,7 @@ const DEFAULT_MAX_STEPS = 80;
 
 export function parseConfig(source: string): Config {
   const root = dict(parse(source), "config");
-  known(root, ["bots", "models", "tools", "store", "auth"], "config");
+  known(root, ["bots", "models", "tools", "channels", "store", "auth"], "config");
 
   const models: Record<string, ModelConfig> = {};
   for (const [name, raw] of Object.entries(dict(root.models, "models"))) {
@@ -105,7 +107,15 @@ export function parseConfig(source: string): Config {
     throw new ConfigError("bots の id が重複しています");
   }
 
-  return { bots, models, tools, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth") };
+  const channels = root.channels === undefined ? {} : dict(root.channels, "channels");
+  known(channels, ["lead", "work"], "channels");
+  const botFor = (role: "lead" | "work"): string => {
+    const id = channels[role] === undefined ? bots[0]!.id : text(channels[role], `channels.${role}`);
+    if (!bots.some((bot) => bot.id === id)) throw new ConfigError(`channels.${role} の ${id} が bots にありません`);
+    return id;
+  };
+
+  return { bots, models, tools, channels: { lead: botFor("lead"), work: botFor("work") }, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth") };
 }
 
 function parseTools(raw: unknown, toolsets: string[], path: string): Pick<BotConfig, "tools" | "toolsets"> {

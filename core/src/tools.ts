@@ -28,6 +28,9 @@ export const TOOL_INSTRUCTIONS = `道具の使い方:
 - 失敗したら、返ってきた文を読んで原因を直す。していないこと、確かめていないことを、したと書かない。
 - 最後の答えには、何をしたか、どう確かめたか、残っていることを書く。`;
 
+/** チャンネルの会話が使う道具の名前（channels.ts）。プラグインの道具には付けられない。 */
+const RESERVED = ["start_thread", "send_to_thread", "stop_thread", "read_thread", "report"];
+
 /** Bot が使える道具 1 つ。approval は、設定を当てた後の扱い。 */
 type BotTool = { tool: PluginTool; approval: Approval };
 
@@ -41,6 +44,8 @@ export class Toolbox {
     for (const [name, { approval }] of Object.entries(config.tools)) {
       const plugin = plugins.get(name);
       if (!plugin) throw new ConfigError(`tools.${name} のプラグインがありません`);
+      const reserved = plugin.tools.find((tool) => RESERVED.includes(tool.name));
+      if (reserved) throw new ConfigError(`tools.${name} の道具 ${reserved.name} の名前は、チャンネルの道具と重なるので使えません`);
       const unknown = Object.keys(approval).find((tool) => !plugin.tools.some((candidate) => candidate.name === tool));
       if (unknown) {
         throw new ConfigError(`tools.${name}.approval.${unknown} は知らない道具です。あるのは ${plugin.tools.map((tool) => tool.name).join("、")} です`);
@@ -89,6 +94,8 @@ export type ToolRunOptions = {
   /** 許可の後に続きを答えるモデル。 */
   llm: string;
   signal: AbortSignal;
+  /** この会話だけが使える道具。許可は尋ねない。 */
+  own?: readonly PluginTool[];
 };
 
 /** 1 回の答えの中で、モデルが呼んだ道具を動かす。値の確かめ、許可、記録、上限を受け持つ。 */
@@ -117,8 +124,13 @@ export class ToolRun {
     return result;
   };
 
+  /** もう道具を使えない回なら真。この後に届いた言葉は、次の回で聞く。 */
+  get ending(): boolean {
+    return this.closed !== null;
+  }
+
   private async handle(name: string, raw: unknown): Promise<ToolOutput> {
-    const { store, claim, bot, toolbox, llm, signal } = this.options;
+    const { store, claim, bot, toolbox, llm, signal, own = [] } = this.options;
     signal.throwIfAborted();
     if (this.closed !== null) {
       if (++this.ignored >= MAX_IGNORED) this.giveUp.abort();
@@ -127,8 +139,9 @@ export class ToolRun {
     if (++this.steps > bot.maxSteps) {
       return this.close(`1 つの指示で道具を使える回数（${bot.maxSteps} 回）に達しました。道具を使うのをやめ、ここまでにしたことと残っていることを書いて、答えを終えてください。`);
     }
-    const found = toolbox.find(bot, name);
-    if (!found) return { ok: false, text: `${name} という道具はありません。使えるのは ${toolbox.specs(bot).map((spec) => spec.name).join("、")} です。` };
+    const mine = own.find((tool) => tool.name === name);
+    const found: BotTool | undefined = mine ? { tool: mine, approval: "run" } : toolbox.find(bot, name);
+    if (!found) return { ok: false, text: `${name} という道具はありません。使えるのは ${[...own, ...toolbox.specs(bot)].map((spec) => spec.name).join("、")} です。` };
     const { tool, approval } = found;
     const parsed = tool.input.safeParse(raw);
     if (!parsed.success) return { ok: false, text: `${name} に渡した値が正しくないので、動かしていません。\n${describeIssues(parsed.error)}` };

@@ -12,6 +12,8 @@ test("会話の URL を、書き出した 1 つのファイルに読み替える
   assert.equal(fileFor(`/chat/${ID}`), "/chat.html");
   assert.equal(fileFor(`/chat/${ID}.txt`), "/chat.txt");
   assert.equal(fileFor(`/chat/${ID}/__next._tree.txt`), "/chat/__next._tree.txt");
+  assert.equal(fileFor(`/channel/${ID}`), "/channel.html");
+  assert.equal(fileFor("/channel/new"), "/channel/new.html");
   assert.equal(fileFor("/chat/other"), "/chat/other.html");
 });
 
