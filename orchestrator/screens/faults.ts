@@ -4,6 +4,8 @@
  */
 export function faults(): string[] {
   const found: string[] = [];
+  // スマホでは、はみ出した部品に合わせて innerWidth が広がるので、画面の幅にはならない。
+  const width = document.documentElement.clientWidth;
   const canvas = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true })!;
   /** 色の書き方はいろいろあるので、1 点塗って読む。 */
   const paint = (colors: string[]): number[] => {
@@ -30,13 +32,13 @@ export function faults(): string[] {
     const tell = (what: string) => found.push(`${what}: ${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).replaceAll(" ", ".")}` : ""}「${(own || element.textContent!).trim().slice(0, 24)}」`);
     /** 中だけが動く枠の、見えている範囲に入っているか。 */
     const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
-    const shown = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && above.slice(1).every((parent) => {
+    const shown = x >= 0 && y >= 0 && x < width && y < innerHeight && above.slice(1).every((parent) => {
       if (getComputedStyle(parent).overflowY === "visible") return true;
       const frame = parent.getBoundingClientRect();
       return x >= frame.left && x <= frame.right && y >= frame.top && y <= frame.bottom;
     });
 
-    if (box.right > innerWidth + 1 && above.slice(1).every((parent) => getComputedStyle(parent).overflowX === "visible")) tell("横にはみ出しています");
+    if (box.right > width + 1 && above.slice(1).every((parent) => getComputedStyle(parent).overflowX === "visible")) tell("横にはみ出しています");
     // 中だけが動く枠の外にあっても、横に動かして読むもの（コード、表）のほかは、読めないのと同じ。
     const frame = above.slice(1).find((parent) => getComputedStyle(parent).overflowX !== "visible");
     if (frame && (own !== "" || element.matches("a, button")) && !frame.matches("pre, .table") && getComputedStyle(frame).textOverflow !== "ellipsis"

@@ -52,7 +52,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .brand { font-weight: 650; }
 .lists { flex: 1; overflow-y: auto; padding: 0 8px 12px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; }
 .lists h2 { display: flex; justify-content: space-between; align-items: baseline; padding: 0 10px 2px; color: var(--quiet); font-size: 13px; font-weight: 600; }
-.lists h2 a { font-weight: 400; }
+.lists h2 a { padding: 4px 0; font-weight: 400; }
 .threads a { display: block; padding: 8px 10px; border-radius: 6px; color: inherit; text-decoration: none; }
 .threads a:hover { background: color-mix(in srgb, var(--raised) 60%, transparent); }
 .threads a[aria-current] { background: var(--raised); }
@@ -76,7 +76,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .account button, .banner button { padding: 2px 10px; font-size: 13px; }
 .status dd { font-variant-numeric: tabular-nums; }
 
-.new-thread { width: 100%; max-width: 720px; margin: auto; padding: 24px; display: grid; gap: 20px; }
+.new-thread { width: 100%; max-width: 720px; margin: auto; padding: 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .new-thread h1 { font-size: 22px; }
 .bots { border: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .bots legend { padding: 0; margin-bottom: 6px; color: var(--quiet); font-size: 13px; }
@@ -140,7 +140,7 @@ summary { padding: 5px 0; cursor: pointer; }
 .channel-form input, .channel-form textarea, .channel-form select { font: inherit; font-size: 15px; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); resize: vertical; }
 .form-end { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; }
 .conversation header .parent { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conversation footer { width: 100%; max-width: 808px; margin: 0 auto; padding: 8px 24px 20px; display: grid; gap: 8px; }
+.conversation footer { width: 100%; max-width: 808px; margin: 0 auto; padding: 8px 24px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .stop { display: flex; justify-content: flex-end; align-items: center; gap: 12px; font-size: 13px; color: var(--quiet); }
 
 .composer { display: flex; align-items: end; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
