@@ -22,7 +22,7 @@ bots:
   - id: secretary
     name: 秘書
     llm: claude
-    # 持たせる道具。web は、Web の検索とページの読み取り。書かなければ会話だけをする。
+    # 持たせる道具。web は、Web の検索とページの読み取り。ほかは、下の tools に書いた名前。書かなければ会話だけをする。
     tools: [web]
     systemPrompt: |
       あなたは利用者の秘書です。相談を整理し、次にすることを短く提案してください。
@@ -33,6 +33,35 @@ bots:
     systemPrompt: |
       あなたは利用者の技術の相談相手です。結論を先に書き、その後に理由を書いてください。
       確かめていないことは、確かめていないと書いてください。
+
+# Bot に持たせる道具。使う Bot の tools に、ここの名前を足す（例: tools: [workspace, github]）。
+# どのモデルでも使える。使い方と、許可の尋ね方は orchestrator/README.md の「Bot に持たせる道具」。
+# tools:
+#   workspace:
+#     plugin: ssh
+#     host: workspace
+#     port: 2222
+#     user: REPLACE
+#     # 作業環境の sshd の公開鍵
+#     hostKey: ssh-ed25519 REPLACE
+#     # 会話ごとの作業フォルダーを置く場所
+#     workspace: /workspace
+#     # コマンドに渡す環境変数。外へは、中継だけを通る
+#     environment:
+#       HTTPS_PROXY: http://relay:8081
+#       NO_PROXY: relay
+#       GIT_CONFIG_COUNT: 1
+#       GIT_CONFIG_KEY_0: url.http://relay:8081/git/.insteadOf
+#       GIT_CONFIG_VALUE_0: https://github.com/
+#     # モデルに伝えること
+#     guide: |
+#       - GitHub のリポジトリは git clone https://github.com/持ち主/名前 で取れる。push できるのは duet/ で始まるブランチだけ。
+#   github:
+#     plugin: github
+#     repositories: [octo/app]
+#     # 道具ごとに run（尋ねずに動かす）、ask（許可を尋ねる）、off（持たせない）を選べる。書かなければ、PR を作るときだけ尋ねる
+#     approval:
+#       create_pull_request: ask
 
 # 本体。Redis の記録を後から永続化する保存先。
 # 先に空のスプレッドシートを作り、サービスアカウントに編集者として共有しておく（plugins/sheets/README.md）。

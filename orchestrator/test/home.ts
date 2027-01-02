@@ -1,22 +1,23 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
 import { parseConfig } from "@du-et-yourself/core/config";
 import type { PluginContext, ToolPlugin } from "@du-et-yourself/core/ports";
 import { github } from "@du-et-yourself/plugin-github/plugin";
 import ssh from "@du-et-yourself/plugin-ssh";
 import { startSshd } from "@du-et-yourself/plugin-ssh/testing";
 import { createRelay } from "@du-et-yourself/relay/server";
-import { fakeGithub, listen, TOKEN } from "@du-et-yourself/relay/testing";
+import { fakeGithub, listen, TOKEN, type Cleanup } from "@du-et-yourself/relay/testing";
+
+const ISSUE = { number: 3, title: "引き算の関数がほしい", state: "open", body: "`sub.mjs` を作り、2 つの数の差を返す関数 `sub` を export してほしい。", user: { login: "alice" } };
 
 /**
  * 本番と同じつなぎ方を、この機械の中に作る。
  * 作業環境（本物の sshd）→ 中継 → GitHub の代わり（本物の git のサーバーと、PR を受け付けるだけの API）。
  */
-export async function startHome(t: TestContext) {
+export async function startHome(t: Cleanup) {
   const root = await mkdtemp(join(tmpdir(), "dey-github-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const shell = (script: string) => execFileSync("bash", ["-euc", script], { cwd: root }).toString();
@@ -35,6 +36,7 @@ export async function startHome(t: TestContext) {
     const url = new URL(request.url!, "http://x");
     const send = (status: number, value: unknown) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
     if (request.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { message: "Bad credentials" });
+    if (url.pathname === "/repos/octo/app/issues/3") return send(200, ISSUE);
     if (url.pathname === "/repos/octo/app") return send(200, { full_name: "octo/app", default_branch: "main" });
     if (url.pathname !== "/repos/octo/app/pulls") return send(404, { message: "Not Found" });
     if (request.method === "GET") return send(200, pulls.filter((pull) => `octo:${pull.head}` === url.searchParams.get("head")));
@@ -86,5 +88,5 @@ auth: { plugin: none }
     ["desk", ssh.create(config.tools.desk!.settings, context)],
     ["hub", github({ token: TOKEN, repositories: ["octo/app"], api: apiUrl })],
   ]);
-  return { config, tools, pulls, shell, workspace: sshd.options.workspace, readKey: () => readFile(join(sshd.folder, "user"), "utf8") };
+  return { config, tools, pulls, shell, repository: join(root, "octo/app.git"), workspace: sshd.options.workspace };
 }

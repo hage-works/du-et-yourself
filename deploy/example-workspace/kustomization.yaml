@@ -1,0 +1,17 @@
+# Bot に作業環境を持たせるときの見本。../example に、作業環境と中継を足す。REPLACE と書いた所を直す。
+# ../example/config.yaml の tools も有効にする。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: du-et-yourself
+resources:
+  - ../example
+  - workspace.yaml
+components:
+  - ../workspace
+images:
+  - name: ghcr.io/hage-works/du-et-yourself
+    newTag: REPLACE
+configMapGenerator:
+  - name: relay-config
+    files:
+      - relay.yaml

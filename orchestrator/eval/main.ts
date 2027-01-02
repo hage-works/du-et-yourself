@@ -1,0 +1,140 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { parseArgs } from "node:util";
+import type { ModelRequest, SessionLog } from "@du-et-yourself/core/ports";
+import type { NewRecord } from "@du-et-yourself/core/records";
+import type { Claim, RedisStore } from "@du-et-yourself/core/redis/store";
+import { carryOut, Toolbox, ToolRun } from "@du-et-yourself/core/tools";
+import type { StepView } from "@du-et-yourself/core/views";
+import { llamaServer } from "@du-et-yourself/plugin-llama-server/plugin";
+import { startHome } from "../test/home.ts";
+import { SEED, TASKS, type EvalTask, type Outcome } from "./tasks.ts";
+
+/**
+ * 家の LLM が、道具を正しく使って仕事を終えられるかを測る。
+ * モデルのプラグイン、道具、許可、中継は本番と同じもの。GitHub と作業環境は、この機械の中に一時的に作る。Redis は要らない。
+ */
+const { values } = parseArgs({
+  options: {
+    url: { type: "string" }, model: { type: "string" }, times: { type: "string", default: "1" }, only: { type: "string" },
+  },
+});
+const { LLAMA_SERVER_API_KEY: apiKey } = process.env;
+if (!values.url || !values.model || !apiKey) {
+  console.error("使い方: LLAMA_SERVER_API_KEY=鍵 node eval/main.ts --url http://機械:番号 --model 名前 [--times 回数] [--only 課題の名前の一部]");
+  process.exit(2);
+}
+
+/** 1 つの課題にかけてよい時間。 */
+const TIMEOUT_MS = 10 * 60 * 1000;
+
+/** 道具を受け持つ部分が使う分だけの、記録の置き場所。 */
+function memoryStore() {
+  const tables = new Map<string, unknown>();
+  const outputs = new Map<string, string>();
+  const viewSteps = async (ids: string[]) => ids.flatMap((id): StepView[] => {
+    const step = tables.get(`task_steps:${id}`) as Omit<StepView, "id"> | undefined;
+    const approval = tables.get(`approvals:${id}`) as StepView["approval"];
+    return step ? [{ id, ...step, ...(approval && { approval }) }] : [];
+  });
+  const ids = () => [...tables.keys()].filter((key) => key.startsWith("task_steps:")).map((key) => key.slice("task_steps:".length));
+  const store = {
+    writeAs: async (_claim: Claim, records: NewRecord[]) => { for (const { table, id, data } of records) tables.set(`${table}:${id}`, data); },
+    saveStepOutput: async (id: string, text: string) => void outputs.set(id, text),
+    stepOutput: async (id: string) => outputs.get(id) ?? null,
+    waitingStep: async () => (await viewSteps(ids())).find((step) => step.approval?.state === "waiting") ?? null,
+    viewSteps,
+    confirmDurable: async () => {},
+  };
+  return { store: store as unknown as RedisStore, list: () => viewSteps(ids()) };
+}
+
+type Result = { passed: boolean; reason: string; seconds: number; calls: number; wrong: number; outputTokens: number };
+
+async function runTask(task: EvalTask): Promise<Result> {
+  const cleanups: (() => unknown)[] = [];
+  const startedAt = Date.now();
+  let calls = 0;
+  let wrong = 0;
+  let outputTokens = 0;
+  try {
+    const home = await startHome({ after: (run) => void cleanups.push(run) });
+    const bot = home.config.bots[0]!;
+    const toolbox = new Toolbox(home.config, home.tools);
+    const { store, list } = memoryStore();
+    const transcripts = new Map<string, string[]>();
+    const sessions: SessionLog = {
+      appendSession: async (key, entries) => void transcripts.set(key, [...(transcripts.get(key) ?? []), ...entries.map((entry) => entry.json)]),
+      loadSession: async (key) => transcripts.get(key) ?? [],
+    };
+    const plugin = llamaServer({ url: values.url!.replace(/\/$/, ""), apiKey: apiKey!, sessions });
+    const claim: Claim = { threadId: randomUUID(), fence: "1", taskId: randomUUID(), attempt: 1, stopped: false, messageIds: [] };
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    const folder = `${home.workspace}/${claim.threadId}`;
+    mkdirSync(folder, { recursive: true });
+    const sh = (cwd: string) => (script: string): string | null => {
+      try { return execFileSync("bash", ["-c", script], { cwd, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return null; }
+    };
+    sh(folder)(SEED);
+
+    const ask = async (prompt: string, resume?: ModelRequest["resume"]) => {
+      const tools = new ToolRun({ store, claim, bot, toolbox, llm: "home", signal });
+      const result = await plugin.run({
+        threadId: claim.threadId, model: values.model!, systemPrompt: `${bot.systemPrompt}\n\n${toolbox.guide(bot)}`, prompt, tools: [],
+        functions: toolbox.specs(bot),
+        callTool: async (name, input) => {
+          calls++;
+          const output = await tools.call(name, input);
+          // 知らない道具か、形の違う値。
+          if (/という道具はありません|に渡した値が正しくない/.test(output.text)) wrong++;
+          return output;
+        },
+        ...(resume && { resume }), signal: AbortSignal.any([signal, tools.giveUp.signal]), onText: () => {},
+      });
+      if (result.kind !== "answer") throw new Error(result.kind === "failed" || result.kind === "unavailable" ? result.reason : result.kind);
+      outputTokens += result.usage?.outputTokens ?? 0;
+      return result;
+    };
+    let result = await ask(task.prompt);
+    if (task.approve) {
+      const waiting = await store.waitingStep(claim.threadId);
+      if (!waiting?.approval) return { passed: false, reason: "許可を尋ねていない", seconds: (Date.now() - startedAt) / 1000, calls, wrong, outputTokens };
+      const { id, approval } = waiting;
+      await store.writeAs(claim, [{ table: "approvals", id, data: { ...approval, state: "approved", decidedAt: Date.now() } }]);
+      result = await ask(await carryOut(store, claim, bot, toolbox, id, signal), result.session);
+    }
+    for (const line of [...transcripts.values()].flat()) if (line.includes("渡された値が JSON として読めない")) { calls++; wrong++; }
+    const outcome: Outcome = { answer: result.text, steps: await list(), pulls: home.pulls, work: sh(folder), github: sh(home.repository) };
+    const reason = task.judge(outcome);
+    if (reason !== null) console.error(`--- ${task.name}: ${reason}\n${result.text}\n${outcome.steps.map((step) => `${step.tool} ${step.state} ${step.input.slice(0, 200)}`).join("\n")}`);
+    return { passed: reason === null, reason: reason ?? "", seconds: (Date.now() - startedAt) / 1000, calls, wrong, outputTokens };
+  } catch (error) {
+    return { passed: false, reason: error instanceof Error ? error.message : String(error), seconds: (Date.now() - startedAt) / 1000, calls, wrong, outputTokens };
+  } finally {
+    for (const run of cleanups.toReversed()) await run();
+  }
+}
+
+const tasks = TASKS.filter((task) => !values.only || task.name.includes(values.only));
+const results = new Map<string, Result[]>();
+for (let round = 0; round < Number(values.times); round++) {
+  for (const task of tasks) {
+    const result = await runTask(task);
+    results.set(task.name, [...(results.get(task.name) ?? []), result]);
+    console.error(`${result.passed ? "合格" : "不合格"} ${task.name}（${Math.round(result.seconds)} 秒、道具 ${result.calls} 回${result.reason && `、${result.reason}`}）`);
+  }
+}
+
+const all = [...results.values()].flat();
+const sum = (pick: (result: Result) => number, of = all) => of.reduce((total, result) => total + pick(result), 0);
+const rate = (part: number, whole: number) => `${part} / ${whole}（${whole === 0 ? 0 : Math.round((part / whole) * 100)}%）`;
+console.log(`# ${values.model}\n
+| 課題 | 合格 | 平均の時間 | 平均の道具の回数 | 不合格の理由 |
+| --- | --- | --- | --- | --- |
+${[...results].map(([name, of]) => `| ${name} | ${of.filter((r) => r.passed).length} / ${of.length} | ${Math.round(sum((r) => r.seconds, of) / of.length)} 秒 | ${(sum((r) => r.calls, of) / of.length).toFixed(1)} | ${[...new Set(of.map((r) => r.reason).filter(Boolean))].join("、")} |`).join("\n")}
+
+- 合格: ${rate(all.filter((r) => r.passed).length, all.length)}
+- 正しい形での道具の呼び出し: ${rate(sum((r) => r.calls - r.wrong), sum((r) => r.calls))}
+- 1 秒あたりの出力: ${(sum((r) => r.outputTokens) / sum((r) => r.seconds)).toFixed(1)} トークン（道具を待つ時間も含む）`);
+process.exit(0);

@@ -37,6 +37,9 @@ jobs:
           docker run --detach --name redis --publish 127.0.0.1:6379:6379 "$REDIS_IMAGE" redis-server --appendonly yes
           docker cp redis:/usr/local/bin/redis-server "$TEST_REDIS_SERVER"
           "$TEST_REDIS_SERVER" --version
+      # 道具の ssh プラグインのテストは、本物の sshd を一時的に立てる。
+      - name: sshd を用意する
+        run: command -v /usr/sbin/sshd || (sudo apt-get update && sudo apt-get install --yes openssh-server)
       - run: pnpm test
 
   secrets:
@@ -59,8 +62,10 @@ jobs:
           persist-credentials: false
       - name: 配置定義を組み立て、Kubernetes の型に合うか調べる
         run: |
-          kubectl kustomize deploy/example > /tmp/manifests.yaml
-          docker run --rm --volume /tmp:/work:ro ghcr.io/yannh/kubeconform:v0.8.0 -strict -summary -kubernetes-version 1.37.0 /work/manifests.yaml
+          for name in example example-workspace; do
+            kubectl kustomize "deploy/$name" > "/tmp/$name.yaml"
+            docker run --rm --volume /tmp:/work:ro ghcr.io/yannh/kubeconform:v0.8.0 -strict -summary -kubernetes-version 1.37.0 "/work/$name.yaml"
+          done
 
   image:
     runs-on: ubuntu-24.04

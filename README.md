@@ -13,9 +13,12 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `core/` | Runs the bots and talks to Redis. Defines the interfaces for plugins, and knows none of them |
 | `plugins/claude-pro/` | Model plugin: Claude, through the Claude Agent SDK |
 | `plugins/llama-server/` | Model plugin: a local model, through llama.cpp's llama-server |
+| `plugins/ssh/` | Tool plugin: a shell and files on a machine reached over SSH |
+| `plugins/github/` | Tool plugin: reads GitHub and opens pull requests |
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
 | `plugins/password/` | Auth plugin: a username and password for each user |
 | `orchestrator/` | The program that runs in the cluster. Puts the core and the plugins together |
+| `relay/` | The only way out of the machine the bots work on. Holds the GitHub token so that machine does not have to |
 | `web/` | Web UI. A static export of Next.js, served by the Orchestrator |
 | `deploy/` | Kubernetes manifests (kustomize) |
 

@@ -5,6 +5,7 @@ Orchestrator の Pod 2 つと Redis 1 つを、名前空間 `du-et-yourself` に
 | 場所 | 中身 |
 | --- | --- |
 | [`base/`](base/) | どのクラスタでも同じ部分。自分のリポジトリから、コミットを固定して参照する |
+| [`workspace/`](workspace/) | Bot に作業環境を持たせるときに足す部品。外へ出る口になる中継と、通信の制限 |
 | [`example/`](example/) | 使う側の見本。`config.yaml`、イメージの版、StorageClass を決める |
 
 イメージは [`Dockerfile`](../Dockerfile) から作ります。main に入るたびに、GitHub Actions が `ghcr.io/hage-works/du-et-yourself:<コミットの SHA>` として公開します（amd64 だけ）。[`test-image.sh`](test-image.sh) は、`base/` と同じ制限でイメージを動かし、起動、画面の配信、Claude Code の実行、停止を確かめます。
@@ -33,6 +34,24 @@ Orchestrator の Pod 2 つと Redis 1 つを、名前空間 `du-et-yourself` に
 5. port-forward なしで、家の LAN の端末から開けるようにするなら、[`example/lan.yaml`](example/lan.yaml) と、`kustomization.yaml` の `ALLOWED_HOSTS` を有効にする。クラスタの外から届く IP を持つ Service と、LAN からの接続だけを許す NetworkPolicy が増える。IP を割り当てる仕組み（MetalLB など）が要る。
 
    HTTPS ではないので、LAN の中で通信を盗み見られると、パスワードと会話が漏れうる。ほかで使っていないパスワードにし、インターネットには出さない。
+
+## 作業環境を持たせる
+
+Bot がコマンドを動かし、リポジトリを直せるようにするときだけ要ります。
+
+```
+画面 → Orchestrator ─ SSH → 作業環境 → 中継 → GitHub、決めた名前の HTTPS
+            └─ GitHub の API（読むこと、許可された PR を作ること）→ GitHub
+```
+
+作業環境では、モデルが書いたコマンドがそのまま動きます。だまされても困らないように、鍵を 1 つも置かず、出口を中継だけにします。
+
+1. 作業環境の Pod を、名前空間 `du-et-yourself` に置く。ラベル `app.kubernetes.io/name: workspace` を付け、sshd を 2222 番で待たせ、同じ名前の Service を作る。中に要るのは bash、coreutils、git と、仕事で使う道具。Kubernetes のトークン、GitHub の鍵、モデルの鍵は置かない。
+2. SSH の鍵を 1 組作り、公開鍵を作業環境に、秘密鍵を Secret `orchestrator` の `WORKSPACE_SSH_KEY` に置く。
+3. GitHub のトークンを、Secret `relay` と Secret `orchestrator` の `GITHUB_TOKEN` に置く。中継は取得と push に、Orchestrator は API に使う。
+4. [`example-workspace/`](example-workspace/) を見本に、作業環境と中継を足す。通してよいリポジトリと宛先は `relay.yaml` に書く。`config.yaml` の `tools` も有効にする。
+
+中継は、`branchPrefix` で始まるブランチを作ることと進めることだけを通し、main への push、タグ、ブランチの削除は断る。それでも、GitHub の側で main を保護しておく。
 
 ## 決めていること
 

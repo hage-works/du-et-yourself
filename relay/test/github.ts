@@ -1,14 +1,16 @@
 import { spawn } from "node:child_process";
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { TestContext } from "node:test";
+
+/** テストの後始末を登録する先。node:test の TestContext をそのまま渡せる。 */
+export type Cleanup = { after(run: () => unknown): void };
 
 /** 中継と、中継を使うほかのパッケージのテストで使う、GitHub の代わり。 */
 
 export const TOKEN = "secret";
 
 /** git に付いてくる本物のサーバーを、GitHub の代わりにする。鍵のない要求は断る。/repos/ で始まる API には api が答える。 */
-export async function fakeGithub(t: TestContext, root: string, api?: RequestListener): Promise<string> {
+export async function fakeGithub(t: Cleanup, root: string, api?: RequestListener): Promise<string> {
   const server = createServer((request, response) => {
     if (api && request.url!.startsWith("/repos/")) return void api(request, response);
     if (request.headers.authorization !== `Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString("base64")}`) return response.writeHead(401).end();
@@ -33,7 +35,7 @@ export async function fakeGithub(t: TestContext, root: string, api?: RequestList
   return listen(t, server);
 }
 
-export async function listen(t: TestContext, server: Server): Promise<string> {
+export async function listen(t: Cleanup, server: Server): Promise<string> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

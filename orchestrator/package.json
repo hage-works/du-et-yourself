@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node src/main.ts",
     "check": "tsc",
+    "eval": "node eval/main.ts",
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {

@@ -1,0 +1,11 @@
+# 中継の設定。
+# 取ってよいリポジトリと、push もしてよいリポジトリ
+read: []
+write: [octo/app]
+# push してよいブランチの名前の初め。main などへの push は、ここで断る
+branchPrefix: duet/
+# HTTPS でつないでよい先。*.example.com は、その下の名前すべて
+hosts:
+  - registry.npmjs.org
+  - pypi.org
+  - files.pythonhosted.org

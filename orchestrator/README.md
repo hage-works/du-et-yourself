@@ -17,7 +17,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 ## プラグインを足す
 
-1. `plugins/` にパッケージを作り、[`core/src/ports.ts`](../core/src/ports.ts) の `ModelPluginFactory`、`BackingStoreFactory`、`AuthPluginFactory` のどれかを公開する。
+1. `plugins/` にパッケージを作り、[`core/src/ports.ts`](../core/src/ports.ts) の `ModelPluginFactory`、`ToolPluginFactory`、`BackingStoreFactory`、`AuthPluginFactory` のどれかを公開する。
 2. [`src/plugins.ts`](src/plugins.ts) に並べ、`orchestrator/package.json` の依存に足す。
 
 中心には手を入れません。中心からプラグインを読み込むと、型検査でも実行時でもエラーになります。
@@ -28,7 +28,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - Pod を何個動かしても、同じ会話は 1 つずつ、別の会話は並行して進みます。Pod が落ちると、60 秒後に別の Pod が引き取ります。
 - 画面は Redis の写しを持ちます。`GET /api/changes` が、変化を起きた順に通し番号を付けて流します。通し番号は Redis の列の ID なので、接続が切れても、別の Pod につなぎ直しても、続きから受け取れます。
 - 画面のファイルも Orchestrator が配信します。`/chat/会話ID` は、どの会話でも同じ `chat.html` を返し、ID はブラウザが URL から読みます。
-- モデル、本体、認証は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
+- モデル、道具、本体、認証は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
 
 ## モデルの選び方
 
@@ -43,7 +43,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | プラグイン | 中身 |
 | --- | --- |
 | `claude-pro` | Claude Pro の利用枠で Claude を呼ぶ |
-| `llama-server` | llama.cpp の llama-server を呼ぶ。`url` に場所、`unreachable` に、つながらないときに見せる文（眠っている機械の起こし方など）を書く。道具には対応していない |
+| `llama-server` | llama.cpp の llama-server を呼ぶ。`url` に場所、`unreachable` に、つながらないときに見せる文（眠っている機械の起こし方など）、`contextTokens` に、一度に読める長さ（初期値 65536）を書く。`web` には対応していない |
 
 ## 枠とクレジットの残り
 
@@ -66,19 +66,44 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 ## Bot に持たせる道具
 
-`config.yaml` の `bots[].tools` に書いた道具だけを使えます。書かなければ会話だけをします。`bots[].llm` のモデルのプラグインが対応していない道具を書くと、始める前に断ります。道具に対応していない別のモデルを選んだときは、道具なしで答えます。
+`config.yaml` の `bots[].tools` に書いた道具だけを使えます。書かなければ会話だけをします。道具は 2 種類あります。
 
-| 名前 | できること |
-| --- | --- |
-| `web` | Web を検索し、ページを読む。1 回の答えで使うモデルの利用枠は増える |
+| 種類 | 書き方 | どのモデルで使えるか |
+| --- | --- | --- |
+| モデルの提供元が備えている道具 | `web` と書く。Web を検索し、ページを読む。1 回の答えで使うモデルの利用枠は増える | `claude-pro` だけ。`bots[].llm` のモデルが対応していなければ、始める前に断る。対応していない別のモデルを選んだときは、`web` なしで答える |
+| 中心が動かす道具 | `tools` に設定を書き、その名前を書く | どのモデルでも同じように使える |
 
-ページには、Bot への指示を装った文が混ざることがあります。`claude-pro` は、次のように扱います。
+中心が動かす道具のプラグインは、次のとおりです。
+
+| プラグイン | 道具 | 初めの扱い |
+| --- | --- | --- |
+| `ssh` | `shell`（コマンドを動かす）、`read_file`、`write_file`、`edit_file`。SSH でつなぐ作業環境の、会話ごとの作業フォルダーで動く | 尋ねずに動かす |
+| `github` | `github_read`（`repositories` に書いたリポジトリの API を読む） | 尋ねずに動かす |
+| | `create_pull_request` | 許可を尋ねる |
+
+### 許可
+
+道具ごとに、`tools.<名前>.approval` で `run`（尋ねずに動かす）、`ask`（許可を尋ねる）、`off`（持たせない）を選べます。
+
+- 許可の要る道具をモデルが呼ぶと、動かさずに、その回の答えを終える。待っている間、モデルも Pod も使わない。
+- 画面に、行うことの全文と、「許可する」「断る」を出す。返事は指示と同じ列に並び、どの Pod が取っても、許可された内容をそのまま 1 回だけ行い、結果をモデルに渡して続きを答える。
+- 2 回押しても、2 人が押しても、行うのは 1 回だけ。24 時間を過ぎた許可と、同じ会話で新しく尋ね直した前の許可は、行わない。
+- 行っている途中で Pod が落ちたか、返事が途切れたら、もう一度は行わず、「行われたか分からない」と記録して、モデルと利用者に伝える。
+
+### 記録と上限
+
+- 道具を使うたびに、渡した値の初めと、結果の初めと終わりを `task_steps` に、尋ねた許可を `approvals` に残す。結果の全文（2 万文字まで）は Redis に 7 日だけ置き、画面で開ける。
+- 1 つの指示で使える回数は `bots[].maxSteps`（初期値 80）まで。同じ値で 4 回続けて呼ぶと断る。
+
+### Web と資料にまぎれた指示
+
+ページやファイルには、Bot への指示を装った文が混ざることがあります。`claude-pro` は、次のように扱います。
 
 - 読んだ内容は資料であって指示ではない、とモデルに伝える。これだけでは防ぎきれない。
-- 使えるのは検索とページの読み取りだけ。ファイルの読み書きやコマンドの実行はできない。
+- Claude Code のツールのうち、使えるのは検索とページの読み取りだけ。Pod の中のファイルの読み書きやコマンドの実行はできない。
 - IP アドレスやポート番号を書いた URL は断る。名前が家の中を指していても、NetworkPolicy が止める。
 
-開ける外部の URL は制限しない。だまされた Bot が、会話の内容を URL に付けて外へ送るおそれは残るので、パスワードなどの秘密を会話に書かない。メールやファイルなどを読める道具を足すときは、`web` と同じ Bot に持たせてよいかを決め直す。
+開ける外部の URL は制限しない。だまされた Bot が、会話の内容を URL に付けて外へ送るおそれは残るので、パスワードなどの秘密を会話に書かない。公開していないリポジトリやメールを読める道具を足すときは、`web` と同じ Bot に持たせてよいかを決める。作業環境のコマンドが外へ出られる先は、中継の `hosts` で絞る（[`deploy/README.md`](../deploy/README.md)）。
 
 ## 認証
 
@@ -112,6 +137,8 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | `LOGIN_PASSWORD_<利用者の id>` | 秘密。認証に `password` を選んだときだけ使う。利用者ごとに 1 つ。id は大文字にする（`alice` なら `LOGIN_PASSWORD_ALICE`）。12 文字以上。ほかで使っていないものにする |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 秘密。`claude setup-token` で作る |
 | `LLAMA_SERVER_API_KEY` | 秘密。モデルに `llama-server` を選んだときだけ使う。llama-server の `--api-key` と同じ値 |
+| `WORKSPACE_SSH_KEY` | 秘密。道具に `ssh` を選んだときだけ使う。作業環境に入るための SSH の秘密鍵（ファイルの全体） |
+| `GITHUB_TOKEN` | 秘密。道具に `github` を選んだときだけ使う。中継（`relay/`）にも同じ名前で渡す。`repositories` に書いたリポジトリを読み、PR を作れればよい |
 | `GOOGLE_SERVICE_ACCOUNT_KEY` | 秘密。本体に `sheets` を選んだときだけ使う。Google のサービスアカウントの鍵（JSON の全体）。作り方は [`plugins/sheets/README.md`](../plugins/sheets/README.md) |
 | `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |
 
@@ -127,4 +154,15 @@ Redis は 7.2 以降で、`appendonly yes`、`appendfsync everysec`、`maxmemory
 
 ## テスト
 
-本物の Redis（7.2 以降、`appendonly yes`）が要ります。接続先は `TEST_REDIS_URL`、Redis を強制終了するテストで使う `redis-server` の場所は `TEST_REDIS_SERVER` で渡します。Google と Claude は偽物に置き換えています。
+本物の Redis（7.2 以降、`appendonly yes`）が要ります。接続先は `TEST_REDIS_URL`、Redis を強制終了するテストで使う `redis-server` の場所は `TEST_REDIS_SERVER` で渡します。Google、GitHub、Claude、家の LLM は偽物に置き換えています。作業環境には、OpenSSH の `sshd` を一時的に立てて使います。
+
+## 家の LLM が道具を使えるかを測る
+
+モデルや llama-server の設定を替えたときに、家の LLM が道具を正しく使って仕事を終えられるかを測ります。プラグイン、道具、許可、中継は本番と同じものを使い、GitHub と作業環境はその機械の中に一時的に作ります。Redis は要りません。OpenSSH の `sshd` と git が要ります。
+
+```sh
+cd orchestrator
+LLAMA_SERVER_API_KEY=鍵 pnpm run eval --url http://192.0.2.10:8080 --model qwen4-35b --times 5
+```
+
+12 の課題（[`eval/tasks.ts`](eval/tasks.ts)）を繰り返し、答えの文章ではなく、残ったファイル、push されたブランチ、作られた PR で合否を決めます。8 割以上が合格なら、作業を任せるモデルに使います。
