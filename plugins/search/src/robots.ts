@@ -6,13 +6,17 @@ export function allowedBy(robots: string, name: string, path: string): boolean {
   const groups: { agents: string[]; rules: { allow: boolean; pattern: string }[] }[] = [];
   let group: (typeof groups)[number] | undefined;
   for (const line of robots.split(/\r\n|\r|\n/)) {
-    const [, field, value] = /^\s*([a-z-]+)\s*:\s*([^#]*?)\s*(?:#.*)?$/i.exec(line) ?? [];
-    const key = field?.toLowerCase();
+    // 相手が書いた長い行で止まらないように、正規表現を使わずに分ける。
+    const text = line.split("#", 1)[0]!;
+    const colon = text.indexOf(":");
+    if (colon < 0) continue;
+    const key = text.slice(0, colon).trim().toLowerCase();
+    const value = text.slice(colon + 1).trim();
     if (key === "user-agent") {
       if (!group || group.rules.length > 0) groups.push((group = { agents: [], rules: [] }));
-      group.agents.push(value!.toLowerCase());
+      group.agents.push(value.toLowerCase());
     } else if ((key === "allow" || key === "disallow") && group) {
-      group.rules.push({ allow: key === "allow", pattern: value! });
+      group.rules.push({ allow: key === "allow", pattern: value });
     }
   }
   const named = groups.filter(({ agents }) => agents.includes(name));

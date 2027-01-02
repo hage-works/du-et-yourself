@@ -61,6 +61,13 @@ test("長いページは分けて返す。続きを読むときに、ページ�
   assert.equal(seen.length, 1);
 });
 
+test("記号を長く並べたページで、止まらない", async () => {
+  const { call } = setup({ read: () => page(`https://example.com/${".".repeat(390_000)}x`) });
+  const start = performance.now();
+  await call("web_read", { url: FOUND }, { said: [FOUND] });
+  assert.ok(performance.now() - start < 2_000);
+});
+
 test("文字のないページだけ、代わりに読んでもらう。断られたページは、ほかの経路で読まない", async () => {
   const asked: string[] = [];
   const read = (url: string): ReadResult => ({ ok: false, reason: url.endsWith("script") ? "empty" : "refused", text: "理由" });

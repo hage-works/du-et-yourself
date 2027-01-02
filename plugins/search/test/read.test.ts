@@ -161,7 +161,8 @@ test("robots.txt は、いちばん長く当てはまる行に従う", () => {
   assert.equal(allowedBy("User-agent: *\nDisallow:", "x", "/a"), true);
   const star = "user-agent: *\ndisallow: /*.pdf$\ndisallow: /x*y";
   assert.deepEqual(["/a.pdf", "/a.pdf?b", "/x1y2", "/xz"].map((path) => allowedBy(star, "x", path)), [false, true, false, true]);
-  // * を並べた行で、止まらない。
+  // 長い行と、* を並べた行で、止まらない。
+  assert.equal(allowedBy(`user-agent: *\ndisallow:${" ".repeat(400_000)}/a b`, "x", "/a"), true);
   assert.equal(allowedBy(`user-agent: *\ndisallow: /${"*a".repeat(200)}$`, "x", `/${"a".repeat(2_000)}b`), true);
 });
 
