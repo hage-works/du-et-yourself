@@ -60,7 +60,11 @@ local function write_records(prefix, now, records)
   -- 新しい会話とその指示を一緒に書くときも、会話の記録がそろってから並べる。
   for _, r in ipairs(records) do
     if r.deliver == 'inbox' then add_to_inbox(prefix, r.thread, r.id) end
-    if r.deliver == 'notes' then redis.call('RPUSH', prefix .. 'notes:' .. r.thread, r.id) end
+    if r.deliver == 'notes' then
+      redis.call('RPUSH', prefix .. 'notes:' .. r.thread, r.id)
+      -- 司令役が長く答えていないチャンネルでは、新しいものだけを渡す。
+      redis.call('LTRIM', prefix .. 'notes:' .. r.thread, -30, -1)
+    end
   end
 end
 local function now_ms()
