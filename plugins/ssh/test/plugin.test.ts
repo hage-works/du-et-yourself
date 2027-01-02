@@ -1,58 +1,25 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type AddressInfo } from "node:net";
-import { tmpdir, userInfo } from "node:os";
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ToolOutput, ToolPlugin } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import factory from "../src/index.ts";
 import { ssh, type SshOptions } from "../src/plugin.ts";
+import { keygen, startSshd } from "./sshd.ts";
 
-/** 本物の sshd を、自分の権限で、空いているポートに立てる。 */
 let folder: string;
-let server: ReturnType<typeof spawn>;
 let options: SshOptions;
 let desk: ToolPlugin;
-
-const keygen = (file: string) => execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", file]);
+let stop: () => Promise<void>;
 
 before(async () => {
-  folder = await mkdtemp(join(tmpdir(), "dey-sshd-"));
-  const at = (name: string) => join(folder, name);
-  keygen(at("host"));
-  keygen(at("user"));
-  await writeFile(at("authorized"), await readFile(at("user.pub")));
-  const probe = createServer().listen(0, "127.0.0.1");
-  await once(probe, "listening");
-  const { port } = probe.address() as AddressInfo;
-  probe.close();
-  await writeFile(at("config"), [
-    "ListenAddress 127.0.0.1", `Port ${port}`, `HostKey ${at("host")}`, `AuthorizedKeysFile ${at("authorized")}`, `PidFile ${at("pid")}`,
-    "StrictModes no", "PasswordAuthentication no", "UsePAM no",
-  ].join("\n"));
-  const sshd = execFileSync("sh", ["-c", "PATH=$PATH:/usr/sbin command -v sshd"]).toString().trim();
-  server = spawn(sshd, ["-D", "-e", "-f", at("config")]);
-  await new Promise<void>((resolve, reject) => {
-    let log = "";
-    server.stderr!.on("data", (data) => { log += data; if (/listening/.test(log)) resolve(); });
-    server.on("exit", () => reject(new Error(log)));
-  });
-  options = {
-    host: "127.0.0.1", port, user: userInfo().username, hostKey: (await readFile(at("host.pub"), "utf8")).trim(),
-    privateKey: await readFile(at("user"), "utf8"), workspace: at("work"), environment: { GREETING: "it's $HOME" },
-  };
+  ({ folder, options, stop } = await startSshd({ GREETING: "it's $HOME" }));
   desk = ssh(options);
 });
 
-after(async () => {
-  server.kill();
-  // 使い回すために残した接続が切れるのを待たない。
-  server.stderr!.destroy();
-  await rm(folder, { recursive: true, force: true });
-});
+after(() => stop());
 
 function call(name: string, input: object, threadId = "t1", signal = new AbortController().signal, plugin = desk): Promise<ToolOutput> {
   const tool = plugin.tools.find((candidate) => candidate.name === name)!;

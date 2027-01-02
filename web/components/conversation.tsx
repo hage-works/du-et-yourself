@@ -8,12 +8,15 @@ import type { ModelChoice } from "@du-et-yourself/core/records";
 import type { MessageView } from "@du-et-yourself/core/views";
 import { reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
+import { timeOf } from "../lib/clock.ts";
 import { useModels } from "../lib/models.ts";
-import { drafts, loaded, messages, openThread, outgoing, resend, send, stop, threads, type Outgoing } from "../lib/replica.ts";
+import { drafts, loaded, messages, openThread, outgoing, resend, send, steps, stop, threads, type Outgoing } from "../lib/replica.ts";
+import { timelineOf } from "../lib/steps.ts";
 import { Composer } from "./composer.tsx";
 import { labelOf, ModelPicker } from "./model-picker.tsx";
 import { Markdown } from "./markdown.tsx";
 import { STATE_LABELS } from "./shell.tsx";
+import { Approval, Steps } from "./steps.tsx";
 
 export function Conversation() {
   const threadId = usePathname().split("/")[2];
@@ -44,6 +47,13 @@ function Thread({ threadId }: { threadId: string }) {
         .orderBy(({ message }) => message.createdAt)
         .orderBy(({ message }) => message.id),
   });
+  const { data: used } = useLiveQuery({
+    query: (q) =>
+      q.from({ step: steps })
+        .where(({ step }) => eq(step.threadId, threadId))
+        .orderBy(({ step }) => step.startedAt)
+        .orderBy(({ step }) => step.id),
+  });
   const { data: draft } = useLiveQuery({
     query: (q) => q.from({ draft: drafts }).where(({ draft }) => eq(draft.threadId, threadId)).findOne(),
   });
@@ -67,7 +77,7 @@ function Thread({ threadId }: { threadId: string }) {
   // 選び直すまでは、前の指示と同じ選び方を続ける。
   const llm = bots.find((bot) => bot.id === botId)?.llm;
   const choice = picked
-    ?? recorded.findLast((message) => message.choice !== undefined)?.choice
+    ?? recorded.findLast((message) => message.role === "user" && message.choice !== undefined)?.choice
     ?? sending.at(-1)?.choice
     ?? (llm === undefined ? null : { by: "person" as const, llm });
   const unanswered = thread?.state === "idle" && sending.length === 0 ? unansweredText(recorded) : null;
@@ -82,7 +92,7 @@ function Thread({ threadId }: { threadId: string }) {
         <h1>{thread?.title ?? sending[0]?.text ?? ""}</h1>
         <span className="meta">{botName}</span>
       </header>
-      <Scroller contentKey={`${recorded.length}:${sending.length}:${draft?.text.length ?? 0}:${thread?.state}`}>
+      <Scroller contentKey={`${recorded.length}:${used.length}:${used.at(-1)?.state}:${sending.length}:${draft?.text.length ?? 0}:${thread?.state}`}>
         {load?.state === "failed" && (
           <p className="error">
             過去のメッセージを読み込めませんでした。{load.error}
@@ -91,9 +101,11 @@ function Thread({ threadId }: { threadId: string }) {
         )}
         {(load === undefined || load.state === "loading") && <p className="meta">過去のメッセージを読み込んでいます</p>}
         <ol className="messages" aria-live="polite">
-          {recorded.filter((message) => !unconfirmed.has(message.id)).map((message) => (
-            <Message key={message.id} message={message} botName={botName} />
-          ))}
+          {timelineOf(recorded.filter((message) => !unconfirmed.has(message.id)), used).map((entry) => {
+            if (entry.type === "steps") return <Steps key={`steps:${entry.key}`} steps={entry.steps} />;
+            if (entry.type === "approval") return <Approval key={`approval:${entry.step.id}`} step={entry.step} />;
+            return <Message key={entry.message.id} message={entry.message} botName={botName} />;
+          })}
           {sending.map((row) => <OutgoingMessage key={row.id} row={row} />)}
           {draft && (
             <li className="message bot">
@@ -219,12 +231,4 @@ function Scroller({ contentKey, children }: { contentKey: string; children: Reac
       {children}
     </div>
   );
-}
-
-const time = new Intl.DateTimeFormat("ja-JP", { hour: "2-digit", minute: "2-digit" });
-const dateTime = new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-
-function timeOf(at: number): string {
-  const date = new Date(at);
-  return (date.toDateString() === new Date().toDateString() ? time : dateTime).format(date);
 }

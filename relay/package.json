@@ -12,6 +12,10 @@
     "check": "tsc",
     "test": "node --test test/*.test.ts"
   },
+  "exports": {
+    "./testing": "./test/github.ts",
+    "./*": "./src/*.ts"
+  },
   "dependencies": {
     "@du-et-yourself/core": "workspace:*",
     "yaml": "2.9.1"

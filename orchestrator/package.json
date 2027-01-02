@@ -23,6 +23,7 @@
     "@logtape/logtape": "catalog:"
   },
   "devDependencies": {
+    "@du-et-yourself/relay": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:"
   }
