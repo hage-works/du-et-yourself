@@ -192,6 +192,9 @@ catalogs:
     typescript:
       specifier: 7.1.2
       version: 7.1.2
+    zod:
+      specifier: 4.6.7
+      version: 4.6.7
 
 importers:
 
@@ -208,6 +211,9 @@ importers:
       yaml:
         specifier: 2.9.1
         version: 2.9.1
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -224,6 +230,9 @@ importers:
       '@du-et-yourself/plugin-claude-pro':
         specifier: workspace:*
         version: link:../plugins/claude-pro
+      '@du-et-yourself/plugin-github':
+        specifier: workspace:*
+        version: link:../plugins/github
       '@du-et-yourself/plugin-llama-server':
         specifier: workspace:*
         version: link:../plugins/llama-server
@@ -233,6 +242,9 @@ importers:
       '@du-et-yourself/plugin-sheets':
         specifier: workspace:*
         version: link:../plugins/sheets
+      '@du-et-yourself/plugin-ssh':
+        specifier: workspace:*
+        version: link:../plugins/ssh
       '@logtape/logtape':
         specifier: 'catalog:'
         version: 2.4.3
@@ -255,6 +267,25 @@ importers:
       '@logtape/logtape':
         specifier: 'catalog:'
         version: 2.4.3
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  plugins/github:
+    dependencies:
+      '@du-et-yourself/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -271,6 +302,9 @@ importers:
       '@logtape/logtape':
         specifier: 'catalog:'
         version: 2.4.3
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -303,6 +337,38 @@ importers:
       '@logtape/logtape':
         specifier: 'catalog:'
         version: 2.4.3
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  plugins/ssh:
+    dependencies:
+      '@du-et-yourself/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  relay:
+    dependencies:
+      '@du-et-yourself/core':
+        specifier: workspace:*
+        version: link:../core
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

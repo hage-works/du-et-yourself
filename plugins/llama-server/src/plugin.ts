@@ -1,6 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { getLogger } from "@logtape/logtape";
-import type { Availability, ModelPlugin, ModelRequest, ModelResult } from "@du-et-yourself/core/ports";
+import { toJSONSchema } from "zod";
+import type { Availability, ModelPlugin, ModelRequest, ModelResult, SessionLog, ToolOutput, ToolSpec } from "@du-et-yourself/core/ports";
 import type { Usage } from "@du-et-yourself/core/records";
+import { chat, type ChatMessage, type ToolCall } from "./chat.ts";
+import { fit, totalOf } from "./transcript.ts";
 
 const log = getLogger(["du-et-yourself", "plugin", "llama-server"]);
 
@@ -8,6 +12,10 @@ export type LlamaServerOptions = {
   /** llama-server の場所。最後の / は付けない。 */
   url: string;
   apiKey: string;
+  /** 道具とのやり取りも含めた会話を、次の指示のために置く。 */
+  sessions: SessionLog;
+  /** モデルが一度に読める長さ。llama-server の起動時の値に合わせる。 */
+  contextTokens?: number;
   /** つながらないときに見せる文。眠っている機械の起こし方など。 */
   unreachable?: string;
   /** テストで縮める。 */
@@ -29,11 +37,19 @@ const TIMING: Timing = { connectMs: 5_000, loadPollMs: 2_000, loadMs: 300_000, w
 /** 考える文も含めた長さ。止まらなくなったモデルが、機械を使い続けないための上限。 */
 const MAX_TOKENS = 16_384;
 
+const CONTEXT_TOKENS = 65_536;
+
+/** 最後に使ってから会話を残す期間。消えた後は、保存済みのメッセージから作り直す。 */
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+/** 読めない値で続けて道具を呼んだら、諦める回数。 */
+const MAX_BROKEN_CALLS = 3;
+
 const UNREACHABLE = "LLM のサーバーにつながりません。機械が眠っているか、電源が切れているか、通信が許可されていません。";
 const REFUSED = "機械は起きていますが、LLM のサーバーが動いていません。起きた直後なら、少し待ってください。";
 
 /** llama.cpp の llama-server を呼ぶ。眠る機械の上で動いていることがあるので、つながらないことを失敗と区別して返す。 */
-export function llamaServer({ url, apiKey, unreachable = UNREACHABLE, timing }: LlamaServerOptions): ModelPlugin {
+export function llamaServer({ url, apiKey, sessions, contextTokens = CONTEXT_TOKENS, unreachable = UNREACHABLE, timing }: LlamaServerOptions): ModelPlugin {
   const { connectMs, loadPollMs, loadMs, watchMs } = { ...TIMING, ...timing };
 
   /** /health は鍵なしで答え、降ろしてあるモデルを載せ直さない。 */
@@ -87,7 +103,18 @@ export function llamaServer({ url, apiKey, unreachable = UNREACHABLE, timing }: 
         });
       }, watchMs);
       try {
-        return await complete(url, apiKey, request, AbortSignal.any([request.signal, gone.signal]));
+        const sessionId = request.resume?.sessionId ?? randomUUID();
+        const key = `llama-server:${sessionId}`;
+        const saved = request.resume ? await sessions.loadSession(key) : [];
+        if (request.resume && saved.length === 0) return { kind: "forgotten" };
+        const added: ChatMessage[] = [{ role: "user", content: request.prompt }];
+        const result = await converse(
+          { url, apiKey, request, signal: AbortSignal.any([request.signal, gone.signal]), contextTokens },
+          saved.map((json) => JSON.parse(json) as ChatMessage), added,
+        );
+        if (result.kind !== "answer") return result;
+        await sessions.appendSession(key, added.map((message) => ({ json: JSON.stringify(message) })), SESSION_TTL_SECONDS);
+        return { ...result, session: { sessionId, costUsd: 0 } };
       } catch (error) {
         request.signal.throwIfAborted();
         if (gone.signal.aborted) return { kind: "unavailable", reason: `答えの途中でつながらなくなりました。${unreachable}` };
@@ -99,76 +126,104 @@ export function llamaServer({ url, apiKey, unreachable = UNREACHABLE, timing }: 
   };
 }
 
-type Chunk = {
-  choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[];
-  usage?: { prompt_tokens: number; completion_tokens: number; prompt_tokens_details?: { cached_tokens?: number } } | null;
-  error?: { message?: string };
-};
+type Conversation = { url: string; apiKey: string; request: ModelRequest; signal: AbortSignal; contextTokens: number };
 
-async function complete(url: string, apiKey: string, request: ModelRequest, signal: AbortSignal): Promise<ModelResult> {
-  const response = await fetch(`${url}/v1/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model: request.model,
-      messages: [{ role: "system", content: request.systemPrompt }, { role: "user", content: request.prompt }],
-      stream: true,
-      stream_options: { include_usage: true },
-      max_tokens: MAX_TOKENS,
-    }),
-    signal,
-  });
-  if (!response.ok || !response.body) {
-    const { error } = (await response.json().catch(() => ({}))) as Chunk;
-    const reason = response.status === 401 ? "API キーが合いません" : (error?.message ?? `LLM のサーバーが ${response.status} を返しました`);
-    return { kind: "failed", reason, usage: null, costUsd: null };
-  }
-
-  let text = "";
+/** モデルが道具を呼ばずに答えるまで、呼ばれた道具の結果を渡して続ける。増えたやり取りは added に足す。 */
+async function converse(
+  { url, apiKey, request, signal, contextTokens }: Conversation, before: ChatMessage[], added: ChatMessage[],
+): Promise<ModelResult> {
+  const tools = request.functions.map(describe);
   let usage: Usage | null = null;
-  let finish: string | null = null;
-  for await (const data of events(response.body)) {
-    if (data === "[DONE]") break;
-    const chunk = JSON.parse(data) as Chunk;
-    if (chunk.error) return { kind: "failed", reason: chunk.error.message ?? "LLM のサーバーが途中で失敗しました", usage, costUsd: null };
-    const [choice] = chunk.choices ?? [];
-    // 考えている間の文（reasoning_content）は、答えではないので流さない。
-    if (choice?.delta?.content) {
-      text += choice.delta.content;
-      request.onText(choice.delta.content);
+  // 1 トークンの文字数は文章によって違うので、初めは少なめに見積もり、返ってきた使用量で直す。
+  let charsPerToken = 1.5;
+  let broken = 0;
+  let nudged = false;
+  let wrote = false;
+  const failed = (reason: string): ModelResult => ({ kind: "failed", reason, usage, costUsd: null });
+
+  for (;;) {
+    const room = (contextTokens - MAX_TOKENS) * charsPerToken - request.systemPrompt.length - JSON.stringify(tools).length;
+    const send = (messages: ChatMessage[]) => {
+      let started = false;
+      return chat(url, apiKey, {
+        model: request.model, systemPrompt: request.systemPrompt, messages, tools, maxTokens: MAX_TOKENS, signal,
+        onText(text) {
+          // 道具を使う前と後の文章が、画面でつながって見えないようにする。
+          if (wrote && !started) request.onText("\n\n");
+          started = wrote = true;
+          request.onText(text);
+        },
+      });
+    };
+    let messages = fit([...before, ...added], room);
+    let result = await send(messages);
+    if (!result.ok && result.tooLong) {
+      // 見積もりが外れていたので、実際に断られた長さから減らす。
+      messages = fit(messages, totalOf(messages) * 0.8);
+      result = await send(messages);
     }
-    finish = choice?.finish_reason ?? finish;
-    if (chunk.usage) {
-      const cached = chunk.usage.prompt_tokens_details?.cached_tokens ?? 0;
-      usage = {
-        inputTokens: chunk.usage.prompt_tokens - cached,
-        outputTokens: chunk.usage.completion_tokens,
-        cacheReadTokens: cached,
-        cacheWriteTokens: 0,
-      };
+    usage = add(usage, result.usage);
+    if (!result.ok) return failed(result.reason);
+    if (result.usage) {
+      const sent = totalOf(messages) + request.systemPrompt.length + JSON.stringify(tools).length;
+      charsPerToken = Math.max(0.5, sent / (result.usage.inputTokens + result.usage.cacheReadTokens) * 0.9);
     }
+
+    let { text } = result;
+    const { calls, reasoning, finish } = result;
+    if (calls.length > 0) {
+      const outputs = await Promise.all(calls.map((call) => callTool(request, call)));
+      broken = outputs.some((output) => output === null) ? broken + 1 : 0;
+      added.push({
+        role: "assistant", content: text, ...(reasoning && { reasoning_content: reasoning }),
+        // 読めない値を会話に残すと、サーバーが次の呼び出しごと断る。
+        tool_calls: calls.map((call, i) => (outputs[i] === null ? { ...call, function: { ...call.function, arguments: "{}" } } : call)),
+      });
+      for (const [i, call] of calls.entries()) {
+        added.push({ role: "tool", tool_call_id: call.id, content: outputs[i]?.text ?? "渡された値が JSON として読めないので、動かしていません。値を短くするか、分けて、もう一度呼んでください。" });
+      }
+      if (broken >= MAX_BROKEN_CALLS) return failed("道具に渡す値を、続けて正しく書けませんでした");
+      continue;
+    }
+
+    if (finish === "length") {
+      log.warn("長さの上限で答えが切れました", { usage });
+      if (text.trim() === "") return failed("考えている途中で長さの上限に達しました");
+      text += "\n\n（長さの上限に達したので、ここで切れています）";
+    }
+    if (text.trim() === "") {
+      // 道具を使った後に、何も書かずに終えることがある。一度だけ、答えを書くように頼む。
+      if (nudged || added.length === 1) return failed("空の答えが返りました");
+      nudged = true;
+      added.push({ role: "user", content: "ここまでの結果をもとに、利用者への答えを書いてください。" });
+      continue;
+    }
+    added.push({ role: "assistant", content: text });
+    // 家の機械で動くので、API の金額はない。
+    return { kind: "answer", text: text.trimStart(), usage, costUsd: null };
   }
-  // 家の機械で動くので、API の金額はない。
-  if (finish === null) return { kind: "failed", reason: "答えの途中で接続が切れました", usage, costUsd: null };
-  if (finish === "length") {
-    log.warn("長さの上限で答えが切れました", { usage });
-    if (text.trim() === "") return { kind: "failed", reason: "考えている途中で長さの上限に達しました", usage, costUsd: null };
-    text += "\n\n（長さの上限に達したので、ここで切れています）";
-  }
-  if (text.trim() === "") return { kind: "failed", reason: "空の答えが返りました", usage, costUsd: null };
-  return { kind: "answer", text: text.trimStart(), usage, costUsd: null };
 }
 
-/** Server-Sent Events の data の行を、1 つずつ返す。 */
-async function* events(body: ReadableStream<Uint8Array>): AsyncIterable<string> {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  for await (const bytes of body) {
-    buffer += decoder.decode(bytes, { stream: true });
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop()!;
-    for (const line of lines) if (line.startsWith("data:")) yield line.slice(5).trim();
-  }
+/** 渡された値を読めなければ null。 */
+async function callTool(request: ModelRequest, call: ToolCall): Promise<ToolOutput | null> {
+  let input: unknown;
+  try { input = JSON.parse(call.function.arguments || "{}"); } catch { return null; }
+  return request.callTool(call.function.name, input);
+}
+
+function describe({ name, description, input }: ToolSpec): object {
+  const { $schema: _version, ...parameters } = toJSONSchema(input, { io: "input" });
+  return { type: "function", function: { name, description, parameters } };
+}
+
+function add(a: Usage | null, b: Usage | null): Usage | null {
+  if (!a || !b) return a ?? b;
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+  };
 }
 
 /** fetch の例外は、原因を cause に入れて投げられる。 */

@@ -1,3 +1,4 @@
+import type { ZodObject, infer as Infer } from "zod";
 import type { StoredRecord, Usage, User } from "./records.ts";
 import type { Dict } from "./settings.ts";
 import type { Quota } from "./views.ts";
@@ -13,17 +14,71 @@ export type BackingStore = {
   load(): AsyncIterable<StoredRecord>;
 };
 
-/** Bot に持たせられる道具。web は、Web の検索とページの読み取り。 */
+/** モデルの提供元が備えている道具。web は、Web の検索とページの読み取り。 */
 export const TOOLS = ["web"] as const;
 export type Tool = (typeof TOOLS)[number];
+
+/** モデルに渡す、道具の説明。 */
+export type ToolSpec = { name: string; description: string; input: ZodObject };
+
+/** 道具の結果。text はモデルに渡す文章。ok が偽なら、うまくいかなかった。 */
+export type ToolOutput = { ok: boolean; text: string };
+
+/** run: 尋ねずに動かす。ask: 利用者の許可を待つ。 */
+export type Approval = "run" | "ask";
+
+/** 道具を 1 つ動かすときに渡すもの。 */
+export type ToolContext = { threadId: string; signal: AbortSignal };
+
+/** 道具のプラグインが持つ、1 つの道具。defineTool で作る。 */
+export type PluginTool = ToolSpec & {
+  /** 設定に書かれていないときの扱い。外の人に見えるものと、取り消せないものは ask にする。 */
+  approval: Approval;
+  /** 許可を尋ねるとき、何をするかを利用者に見せる 1 文。 */
+  summary?(input: never): string;
+  /** 動かしても断ることが分かっているなら、その理由を返す。許可を尋ねる前に呼ぶ。 */
+  refuse?(input: never): string | null;
+  /**
+   * 断られたと分かっているときは ok を偽にして返す。
+   * 行われたかどうか分からないときは例外を投げる。許可の要る道具では、二度目を動かさず、分からないと利用者に伝える。
+   */
+  run(input: never, context: ToolContext): Promise<ToolOutput>;
+};
+
+type ToolDefinition<S extends ZodObject> = {
+  name: string;
+  description: string;
+  input: S;
+  approval: Approval;
+  summary?(input: Infer<S>): string;
+  refuse?(input: Infer<S>): string | null;
+  run(input: Infer<S>, context: ToolContext): Promise<ToolOutput>;
+};
+
+/** 道具を作る。summary、refuse、run が受け取るのは、input で確かめた値だけ。 */
+export function defineTool<S extends ZodObject>(tool: ToolDefinition<S>): PluginTool {
+  return tool;
+}
+
+/** 差し込み口: 道具。作業環境や外のサービスなど。どのモデルからも同じように使える。 */
+export type ToolPlugin = {
+  name: string;
+  tools: readonly PluginTool[];
+  /** 道具の使い方のうち、1 つの道具の説明に収まらないこと。モデルへの指示に足す。 */
+  guide?: string;
+};
 
 export type ModelRequest = {
   threadId: string;
   model: string;
   systemPrompt: string;
   prompt: string;
-  /** この Bot に使わせてよい道具。ここにないものは使わせない。 */
+  /** この Bot に使わせてよい、提供元の道具。ここにないものは使わせない。 */
   tools: readonly Tool[];
+  /** 中心が動かす道具。モデルが呼んだら callTool に渡し、結果をモデルに返す。 */
+  functions: readonly ToolSpec[];
+  /** 名前と値の確かめ、許可、記録、上限は中心が受け持つ。signal で止められたときだけ例外を投げる。 */
+  callTool(name: string, input: unknown): Promise<ToolOutput>;
   /** 前回の続きから始めるときの値。なければ新しく始める。 */
   resume?: { sessionId: string; costUsd: number };
   signal: AbortSignal;
@@ -39,6 +94,8 @@ export type ModelResult =
       usage: Usage | null;
       costUsd: number | null;
     }
+  /** 続きから始める記録が、期限を過ぎて消えていた。中心が、保存済みの会話から頼み直す。 */
+  | { kind: "forgotten" }
   | { kind: "limited"; resetsAt?: number }
   /** 呼ぶ相手が動いていない。reason は、どうすれば使えるかまで、人が読む文で書く。 */
   | { kind: "unavailable"; reason: string }
@@ -50,7 +107,7 @@ export type Availability = { ready: true } | { ready: false; reason: string };
 /** 差し込み口: モデル。 */
 export type ModelPlugin = {
   name: string;
-  /** このプラグインが使わせられる道具。 */
+  /** この提供元が備えている道具。 */
   tools: readonly Tool[];
   /** signal で止められたときは、例外を投げるか failed を返す。 */
   run(request: ModelRequest): Promise<ModelResult>;
@@ -106,6 +163,8 @@ export type PluginContext = {
  * 中心はプラグインを知らない。どれを使えるかは orchestrator/src/plugins.ts が決める。
  */
 export type ModelPluginFactory = { name: string; create(settings: Dict, context: PluginContext): ModelPlugin };
+
+export type ToolPluginFactory = { name: string; create(settings: Dict, context: PluginContext): ToolPlugin };
 
 export type BackingStoreFactory = { name: string; create(settings: Dict, context: PluginContext): BackingStore };
 

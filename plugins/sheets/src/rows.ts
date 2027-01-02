@@ -42,6 +42,6 @@ function sign(record: StoredRecord, key: string): string {
 /** 人が表を開いたときに読む列。動作には使わない。 */
 function summaryOf(record: StoredRecord): string {
   const data = JSON.parse(record.json) as Record<string, unknown>;
-  const value = data.title ?? data.text ?? data.state ?? data.model ?? "";
+  const value = data.title ?? data.text ?? data.summary ?? data.tool ?? data.state ?? data.model ?? "";
   return String(value).slice(0, 500);
 }

@@ -14,7 +14,8 @@
   "exports": "./src/index.ts",
   "dependencies": {
     "@du-et-yourself/core": "workspace:*",
-    "@logtape/logtape": "catalog:"
+    "@logtape/logtape": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

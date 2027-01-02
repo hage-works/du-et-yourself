@@ -5,13 +5,14 @@ import { Flusher, restoreIfEmpty } from "@du-et-yourself/core/flusher";
 import type { PluginContext } from "@du-et-yourself/core/ports";
 import { ModelCatalog } from "@du-et-yourself/core/models";
 import { checkTimeZone } from "@du-et-yourself/core/time";
+import { Toolbox } from "@du-et-yourself/core/tools";
 import { Worker } from "@du-et-yourself/core/worker";
 import { createApp } from "@du-et-yourself/core/http/app";
 import { createNodeServer } from "@du-et-yourself/core/http/node";
 import { loadSite } from "@du-et-yourself/core/http/site";
 import { RedisStore } from "@du-et-yourself/core/redis/store";
 import { configureLogging, hideInLogs } from "./logging.ts";
-import { createAuth, createBackingStore, createModels } from "./plugins.ts";
+import { createAuth, createBackingStore, createModels, createTools } from "./plugins.ts";
 
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
@@ -50,8 +51,9 @@ if (backing) {
   if (restored > 0) log.info("本体から記録を読み戻しました", { records: restored });
 }
 const plugins = createModels(config, context);
+const toolbox = new Toolbox(config, createTools(config, context));
 const models = new ModelCatalog(store, config, plugins);
-const worker = new Worker(store, config, plugins, {}, models);
+const worker = new Worker(store, config, plugins, {}, models, toolbox);
 const flusher = backing && new Flusher(store, backing);
 const siteDirectory = process.env.SITE_DIR;
 const handle = createApp({

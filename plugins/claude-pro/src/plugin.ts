@@ -7,6 +7,7 @@ import { getLogger } from "@logtape/logtape";
 import type { ModelPlugin, ModelRequest, ModelResult, SharedState } from "@du-et-yourself/core/ports";
 import type { Usage } from "@du-et-yourself/core/records";
 import type { Quota } from "@du-et-yourself/core/views";
+import { functionOptions } from "./functions.ts";
 import { quotaFrom, toMillis } from "./quota.ts";
 import { WEB_INSTRUCTIONS, webOptions } from "./web.ts";
 
@@ -64,12 +65,16 @@ async function saveQuota(shared: ClaudeOptions["shared"], quota: Quota): Promise
 function optionsFor(
   request: ModelRequest, oauthToken: string, sessions: SessionStore, home: string, cwd: string, abort: AbortController,
 ): Options {
-  const web = request.tools.includes("web");
+  const web = request.tools.includes("web") ? webOptions() : null;
+  const functions = request.functions.length > 0 ? functionOptions(request) : null;
   return {
     model: request.model,
     systemPrompt: web ? `${request.systemPrompt}\n\n${WEB_INSTRUCTIONS}` : request.systemPrompt,
-    // 設定ファイルと MCP は無効にする。組み込みのツールは、config.yaml で Bot に持たせたものだけを渡す。
-    ...(web ? webOptions() : { tools: [] }),
+    // 設定ファイルと、そこに書かれた MCP は無効にする。ツールは、config.yaml で Bot に持たせたものだけを渡す。
+    tools: [],
+    ...web,
+    ...functions,
+    allowedTools: [...(web?.allowedTools ?? []), ...(functions?.allowedTools ?? [])],
     settingSources: [],
     strictMcpConfig: true,
     includePartialMessages: true,
