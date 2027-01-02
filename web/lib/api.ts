@@ -55,6 +55,10 @@ export const api = {
   decide: (stepId: string, decision: "approve" | "reject") => request<ThreadDetail>(`steps/${stepId}/decision`, { decision }),
   /** 道具の結果の全文。古くなって消えていたら null。 */
   stepOutput: (stepId: string) => request<{ output: string | null }>(`steps/${stepId}/output`),
+  /** いまこの会話を見ているか。見ている間は、知らせを送らない。画面を閉じるときにも届くように、応答を待たずに送る。 */
+  viewing: (threadId: string, on: boolean) => fetch(`/api/threads/${threadId}/viewing`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on }), keepalive: true,
+  }),
   stop: (threadId: string) => request<{ thread: ThreadView }>(`threads/${threadId}/stop`, {}),
 };
 

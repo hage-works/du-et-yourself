@@ -1,0 +1,22 @@
+# Slack のアプリのマニフェスト。https://api.slack.com/apps の Create New App → From a manifest に貼る。
+# 送るだけの Bot。会話を読む権限と、外から呼ばれる入口は持たない。
+display_information:
+  name: du-et-yourself
+  description: Du et Yourself の会話が、あなたを待っているときと、終わったときに知らせる
+features:
+  # Bot からの DM は、この Messages Tab に届く。返事を書いても Bot は読めないので、書けないようにしておく
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: true
+  bot_user:
+    display_name: du-et-yourself
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

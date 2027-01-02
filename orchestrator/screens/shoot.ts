@@ -44,8 +44,10 @@ const server = createNodeServer(createApp({
 await new Promise<void>((resolve) => server.listen(port, resolve));
 
 const SIZES = { pc: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } };
-const PAGES: { name: string; path: string; ready: string; then?: string }[] = [
+const PROBLEM = "notices:problem:slack";
+const PAGES: { name: string; path: string; ready: string; then?: string; problem?: string }[] = [
   { name: "home", path: "/", ready: ".threads a" },
+  { name: "notice-problem", path: "/", ready: ".status .error", then: "document.querySelector('.status .error').scrollIntoView()", problem: "Slack が投稿を断りました: channel_not_found" },
   { name: "home-new", path: "/#new", ready: ".threads a" },
   { name: "channel", path: paths.channel, ready: ".approval.waiting" },
   { name: "channel-top", path: paths.channel, ready: ".approval.waiting", then: "document.querySelector('.scroller').scrollTop = 0" },
@@ -71,8 +73,9 @@ const problems: string[] = [];
 try {
   for (const [size, { width, height }] of Object.entries(SIZES)) {
     for (const scheme of ["light", "dark"] as const) {
-      for (const { name, path, ready, then } of PAGES) {
+      for (const { name, path, ready, then, problem } of PAGES) {
         if (scheme === "dark" && !["channel", "approval", "memory", "schedule"].includes(name)) continue;
+        await (problem ? store.shared.set(PROBLEM, problem, 60) : store.shared.delete(PROBLEM));
         await chrome.resize(width, height, scheme, size === "phone");
         await chrome.open(origin + path, ready);
         if (then) await chrome.evaluate(then);

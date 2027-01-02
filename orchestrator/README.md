@@ -17,7 +17,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 ## プラグインを足す
 
-1. `plugins/` にパッケージを作り、[`core/src/ports.ts`](../core/src/ports.ts) の `ModelPluginFactory`、`ToolPluginFactory`、`BackingStoreFactory`、`AuthPluginFactory` のどれかを公開する。
+1. `plugins/` にパッケージを作り、[`core/src/ports.ts`](../core/src/ports.ts) の `ModelPluginFactory`、`ToolPluginFactory`、`BackingStoreFactory`、`AuthPluginFactory`、`NotifierPluginFactory` のどれかを公開する。
 2. [`src/plugins.ts`](src/plugins.ts) に並べ、`orchestrator/package.json` の依存に足す。
 
 中心には手を入れません。中心からプラグインを読み込むと、型検査でも実行時でもエラーになります。
@@ -28,7 +28,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - Pod を何個動かしても、同じ会話は 1 つずつ、別の会話は並行して進みます。Pod が落ちると、60 秒後に別の Pod が引き取ります。
 - 画面は Redis の写しを持ちます。`GET /api/changes` が、変化を起きた順に通し番号を付けて流します。通し番号は Redis の列の ID なので、接続が切れても、別の Pod につなぎ直しても、続きから受け取れます。
 - 画面のファイルも Orchestrator が配信します。`/chat/会話ID` は、どの会話でも同じ `chat.html` を、`/channel/チャンネルID` は同じ `channel.html` を返し、ID はブラウザが URL から読みます。
-- モデル、道具、本体、認証は差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
+- モデル、道具、本体、認証、知らせは差し替えられます。差し込み口の型は [`core/src/ports.ts`](../core/src/ports.ts) にあり、使うプラグインは `config.yaml` で選びます（見本は [`deploy/example/config.yaml`](../deploy/example/config.yaml)）。
 
 ## チャンネル
 
@@ -114,6 +114,33 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 - 予定と見張りは、画面の「予定」で見て、止め、今すぐ始め、消せる。頼んだ人の分だけが出る。1 人 50 件まで。
 
 見張る相手は、道具のプラグインに `watch` を足すと増やせます（[`core/src/ports.ts`](../core/src/ports.ts)）。
+
+## 知らせ
+
+画面を開いていない人に、待っていることと終わったことを伝えます。`config.yaml` の `notices` に、画面の場所（`url`）と、届けるプラグイン（`through`）を書きます。書かなければ知らせません。
+
+| 起きたこと | 知らせる文の例 |
+| --- | --- |
+| 許可を待っている | 「毎晩のテストの直し」が、許可を待っています（create_pull_request） |
+| スレッドが、聞きたい・進めない・終わったと報告した | 「DNS の確かめ」から、聞きたいことがあります |
+| それ以外の会話に答えが出た | 「来週の予定の整理」に、答えが出ました |
+| 失敗した、枠が切れた、答えるモデルを決められなかった | 「調べもの」が、モデルの枠切れで止まりました |
+| 見張っている PR で、Bot の仕事がない動きがあった（CI がすべて通った、承認された、マージされた） | 見張っている「octo/app#12 題」: CI がすべて通りました（コミット 1a2b3c4）。 |
+| くり返しの予定を飛ばした | 予定「朝の確認」: 1/5（火）9:00 に始める予定でしたが、動いていなかったので飛ばしました。… |
+
+- 相手は、その回の指示を書いた人。予定や見張りから始まった回は、会話を作った人。
+- 書くのは、会話の題名（最初の指示の 1 行目）、道具の名前、見張っている PR の名前と決まった文だけ。答えの中身、許可する内容、失敗のわけは、外のサービスに残るので書かない。[区画](#区画)の中の会話は題名も書かず、「Bot の名前の会話」にする。
+- 許可への返事は、知らせから画面を開いてする。知らせの中ではできない。
+- その会話を見ている間は送らない。チャンネルの画面を見ていれば、そのチャンネルのスレッドの分も送らない。画面を開いたまま 2 分触らなければ、離れたとみなして送る。利用者が止めた会話と、起きてから 3 秒の間に返事をした許可も送らない。
+- Bot を始めるだけの動き（CI が失敗した、予定の時刻が来た）は、始まったときではなく、Bot が終えたときに知らせる。
+- 知らせるかもしれないことは、元の記録と同じ処理の中で列に並ぶので、Pod が落ちても抜けない。届いたと確かめるまで 1 分ごとに送り直し、24 時間で諦める。たまった分は 1 つにまとめる。返事が途切れると、2 度届くことがある。
+- 届いていない間は、画面の左下にわけを出す。
+
+| プラグイン | 中身 |
+| --- | --- |
+| `slack` | Slack の Bot から DM を送る。家の外のスマホには、Slack のアプリが知らせる（[`plugins/slack/README.md`](../plugins/slack/README.md)） |
+
+ブラウザへの知らせ（Web Push）は、画面を [HTTPS で開いているときだけ](https://developer.mozilla.org/en-US/docs/Web/API/PushManager/subscribe)使えるので、まだ作っていません。
 
 ## モデルの選び方
 
@@ -251,6 +278,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 | `THREAD_PASS_SECRET` | 秘密。`agent-sandbox` の `environment` で `{pass}` を使うときだけ要る。会話ごとの合言葉のもと。中継と同じ値にする。乱数で作る（例: `openssl rand -hex 32`） |
 | `WORKSPACE_SSH_KEY` | 秘密。道具に `ssh` か `agent-sandbox` を選んだときだけ使う。作業環境に入るための SSH の秘密鍵（ファイルの全体） |
 | `GITHUB_TOKEN` | 秘密。道具に `github` を選んだときだけ使う。中継（`relay/`）にも同じ名前で渡す。`repositories` に書いたリポジトリを読み、PR を作れればよい |
+| `SLACK_BOT_TOKEN` | 秘密。知らせに `slack` を選んだときだけ使う。`xoxb-` で始まる Bot のトークン。要る権限は `chat:write` だけ |
 | `GOOGLE_SERVICE_ACCOUNT_KEY` | 秘密。本体に `sheets` を選んだときだけ使う。Google のサービスアカウントの鍵（JSON の全体）。作り方は [`plugins/sheets/README.md`](../plugins/sheets/README.md) |
 | `RECORD_SIGNING_KEY` | 秘密。スプレッドシートの行の署名に使う長い乱数。変えると、それまでの行を読み戻せなくなる |
 

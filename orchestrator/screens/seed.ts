@@ -18,6 +18,7 @@ export const config: Config = {
   channels: { lead: "secretary", work: "engineer" },
   store: { plugin: "none", settings: {} },
   auth: { plugin: "none", settings: {} },
+  notices: { url: "http://localhost", through: [{ plugin: "slack", settings: {} }] },
 };
 
 const MINUTE = 60_000;
