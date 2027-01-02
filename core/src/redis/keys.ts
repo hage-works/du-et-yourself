@@ -5,6 +5,9 @@ export function keysFor(prefix: string) {
     record: (table: string, id: string) => `${prefix}rec:${table}:${id}`,
     threads: `${prefix}threads`,
     threadMessages: (threadId: string) => `${prefix}thread:${threadId}:messages`,
+    threadSteps: (threadId: string) => `${prefix}thread:${threadId}:steps`,
+    /** 道具の結果の全文。期限を付けて置く。 */
+    stepOutput: (stepId: string) => `${prefix}step:${stepId}:output`,
     /** 本体にまだ届いていない記録。 */
     outbox: `${prefix}outbox`,
     outboxLease: `${prefix}outbox:lease`,
@@ -12,7 +15,8 @@ export function keysFor(prefix: string) {
     ready: `${prefix}ready`,
     /** 実行中の会話と、引き取ってよくなる時刻。 */
     leases: `${prefix}leases`,
-    /** 会話ごとの状態: fence（取った回数）、running（実行中のタスク）、stop、revision（変わった回数）。 */
+    /** 会話ごとの状態: fence（取った回数）、running（実行中のタスク）、stop、revision（変わった回数）、
+     *  waiting と waitingUntil（許可を待っている道具と、その期限）。 */
     lane: (threadId: string) => `${prefix}lane:${threadId}`,
     inbox: (threadId: string) => `${prefix}inbox:${threadId}`,
     runs: (day: string, model: string) => `${prefix}runs:${day}:${model}`,

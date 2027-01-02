@@ -24,7 +24,8 @@ export type AnsweredBy = { llm: string; model: string; chosenBy: "person" | "ai"
 
 export type Message = {
   threadId: string;
-  role: "user" | "bot" | "notice";
+  /** decision は、道具を動かす許可への、利用者の返事。 */
+  role: "user" | "bot" | "notice" | "decision";
   text: string;
   /** 指示を書いた人。認証を使わない設定で書いた指示と、Bot の答えにはない。 */
   author?: User;
@@ -32,6 +33,8 @@ export type Message = {
   taskId?: string;
   /** 指示に付く。なければ、Bot の llm が答える。 */
   choice?: ModelChoice;
+  /** decision に付く。どの道具への返事か。 */
+  stepId?: string;
   /** Bot の答えに付く。 */
   answeredBy?: AnsweredBy;
 };
@@ -48,6 +51,44 @@ export type Task = {
   startedAt: number;
   finishedAt?: number;
   reason?: string;
+};
+
+/**
+ * waiting: 許可を待っている。rejected: 利用者が断った。withdrawn: 許可の前に取り下げた。
+ * unknown: 途中で落ちたか返事が届かず、行われたか分からない。
+ */
+export type StepState = "running" | "waiting" | "done" | "failed" | "rejected" | "withdrawn" | "stopped" | "unknown";
+
+/** 道具を 1 回使ったこと。長い結果の全文は、期限を付けて Redis だけに置く。 */
+export type TaskStep = {
+  threadId: string;
+  taskId: string;
+  tool: string;
+  /** モデルが渡した値（JSON）の初め。 */
+  input: string;
+  /** 結果の初めと終わり。 */
+  output?: string;
+  state: StepState;
+  startedAt: number;
+  finishedAt?: number;
+};
+
+/** 利用者に尋ねた許可。ID は、同じ道具の TaskStep と同じ。許可されたら、ここに残した input をそのまま動かす。 */
+export type ApprovalRequest = {
+  threadId: string;
+  tool: string;
+  /** 許可の後に続きを答えるモデル。 */
+  llm: string;
+  summary: string;
+  /** モデルが渡した値（JSON）の全文。 */
+  input: string;
+  state: "waiting" | "approved" | "rejected" | "withdrawn";
+  requestedAt: number;
+  /** これを過ぎたら許可できない。 */
+  expiresAt: number;
+  decidedAt?: number;
+  /** 認証を使わない設定ではない。 */
+  decidedBy?: User;
 };
 
 export type LlmCall = {
@@ -77,11 +118,13 @@ export type Tables = {
   messages: Message;
   tasks: Task;
   llm_calls: LlmCall;
+  task_steps: TaskStep;
+  approvals: ApprovalRequest;
 };
 
 export type TableName = keyof Tables;
 
-export const TABLE_NAMES: readonly TableName[] = ["threads", "messages", "tasks", "llm_calls"];
+export const TABLE_NAMES: readonly TableName[] = ["threads", "messages", "tasks", "llm_calls", "task_steps", "approvals"];
 
 /** 書き込む記録。版の番号は Redis が付ける。 */
 export type NewRecord = {

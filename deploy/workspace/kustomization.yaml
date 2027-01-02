@@ -1,0 +1,6 @@
+# Bot に作業環境を持たせるときに足す部品。作業環境の Pod そのものは、使う側で用意する（../README.md）。
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - relay.yaml
+  - network-policy.yaml

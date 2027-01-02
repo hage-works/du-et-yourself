@@ -75,6 +75,7 @@ function Sidebar({ pathname, status }: { pathname: string; status: Status | null
               <span className="meta">
                 {nameOf(thread.botId)}
                 {thread.state !== "idle" && <strong>{STATE_LABELS[thread.state]}</strong>}
+                {thread.waitingUntil !== null && thread.waitingUntil > Date.now() && <strong className="asking">許可待ち</strong>}
               </span>
             </Link>
           </li>

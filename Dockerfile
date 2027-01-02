@@ -13,15 +13,19 @@ RUN pnpm install --frozen-lockfile && pnpm run build
 # ワークスペースのリンクなら、core/ や plugins/ の実体が node_modules の外に残る。
 FROM build AS dependencies
 RUN rm -rf node_modules */node_modules plugins/*/node_modules \
-  && pnpm install --frozen-lockfile --prod --filter "@du-et-yourself/orchestrator..."
+  && pnpm install --frozen-lockfile --prod --filter "@du-et-yourself/orchestrator..." --filter "@du-et-yourself/relay..."
 
 FROM node
+# 道具の ssh プラグインが、作業環境につなぐのに使う。
+RUN apt-get update && apt-get install --yes --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production SITE_DIR=/app/web/out
 WORKDIR /app/orchestrator
 COPY --from=dependencies /app/node_modules /app/node_modules
 COPY --from=dependencies /app/core /app/core
 COPY --from=dependencies /app/plugins /app/plugins
 COPY --from=dependencies /app/orchestrator /app/orchestrator
+# 作業環境から外へ出る口。同じイメージを、WORKDIR とコマンドを替えて別の Pod で動かす。
+COPY --from=dependencies /app/relay /app/relay
 COPY --from=build /app/web/out /app/web/out
 USER 1000:1000
 EXPOSE 8080

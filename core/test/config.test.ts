@@ -25,3 +25,21 @@ for (const [name, from, to] of [
     assert.throws(() => parseConfig(example.replace(from, to)), ConfigError);
   });
 }
+
+test("道具の設定を読み、Bot には名前を書いた分だけを持たせる", () => {
+  const tools = "tools:\n  desk: { plugin: ssh, host: a, approval: { shell: ask, edit_file: off } }\n  hub: { plugin: github }\n";
+  const source = `${tools}${example.replace("tools: [web]", "tools: [web, hub]\n    maxSteps: 7")}`;
+  const config = parseConfig(source);
+  assert.deepEqual(config.tools.desk, { plugin: "ssh", approval: { shell: "ask", edit_file: "off" }, settings: { host: "a" } });
+  assert.deepEqual(config.bots.map(({ tools, toolsets, maxSteps }) => [tools, toolsets, maxSteps]), [[["web"], ["hub"], 7], [[], [], 80]]);
+  for (const [from, to] of [["web, hub", "web, none"], ["shell: ask", "shell: yes"], ["hub: {", "web: {"], ["maxSteps: 7", "maxSteps: 0"]] as const) {
+    assert.throws(() => parseConfig(source.replace(from, to)), ConfigError, to);
+  }
+});
+
+test("見本の、注釈にしてある道具の設定も読める", () => {
+  const [before, rest] = example.split("# tools:\n") as [string, string];
+  const config = parseConfig(`${before}tools:\n${rest.replaceAll(/^# {3}/gm, "  ").replace("tools: [web]", "tools: [web, workspace, github]")}`);
+  assert.deepEqual(Object.keys(config.tools), ["workspace", "github"]);
+  assert.equal(config.tools.workspace?.settings.port, 2222);
+});

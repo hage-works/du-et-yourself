@@ -34,6 +34,10 @@ export const api = {
     const response = await fetch("/auth/logout", { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (!response.ok) throw new ApiError(response.status, `Orchestrator が ${response.status} を返しました`);
   },
+  /** 許可を待っている道具に返事をする。 */
+  decide: (stepId: string, decision: "approve" | "reject") => request<ThreadDetail>(`steps/${stepId}/decision`, { decision }),
+  /** 道具の結果の全文。古くなって消えていたら null。 */
+  stepOutput: (stepId: string) => request<{ output: string | null }>(`steps/${stepId}/output`),
   stop: (threadId: string) => request<{ thread: ThreadView }>(`threads/${threadId}/stop`, {}),
 };
 

@@ -4,6 +4,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import { InMemorySessionStore, query } from "@anthropic-ai/claude-agent-sdk";
+import { object, string } from "zod";
+import type { ModelRequest } from "@du-et-yourself/core/ports";
 import { claudePro } from "../src/plugin.ts";
 
 /** モデルが返すもの。ツールの呼び出しか、最後の答え。 */
@@ -13,13 +15,13 @@ type Body = { tools?: { name: string; type?: string }[]; messages: { role: strin
 const FOUND = "https://found.invalid/weather";
 
 /** Claude API の代わり。会話には決めた順に答え、検索には FOUND を返す。ツールの結果を集める。 */
-async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, string> = {}) {
+async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, string> = {}, over: Partial<ModelRequest> = {}) {
   const results = new Map<string, string>();
   let calls = 0;
   const server = createServer(async (request, response) => {
     const body = JSON.parse((await request.toArray()).join("") || "{}") as Body;
     const searching = body.tools?.some((tool) => tool.type?.startsWith("web_search"));
-    const main = body.tools?.some((tool) => tool.name === "WebFetch");
+    const main = body.tools?.some((tool) => tool.name === "WebFetch" || tool.name.startsWith("mcp__"));
     // 最後のメッセージがツールの結果とは限らないので、送られてきた会話の全体から集める。
     for (const { content } of main ? body.messages : []) {
       for (const part of Array.isArray(content) ? content : []) if (part.type === "tool_result") results.set(part.tool_use_id, JSON.stringify(part.content));
@@ -59,8 +61,8 @@ async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, st
     start: ({ prompt, options }) => query({ prompt, options: { ...options, env: { ...options.env, ANTHROPIC_BASE_URL: url } } }),
   });
   const run = (prompt: string) => plugin.run({
-    threadId: "t", model: "claude-opus-5-6", systemPrompt: "s", prompt, tools: ["web"],
-    signal: new AbortController().signal, onText: () => {},
+    threadId: "t", model: "claude-opus-5-6", systemPrompt: "s", prompt, tools: ["web"], functions: [], callTool: async () => ({ ok: true, text: "" }),
+    signal: new AbortController().signal, onText: () => {}, ...over,
   });
   return { run, quota: () => plugin.quota!(), results: () => [...results.values()] };
 }
@@ -95,6 +97,24 @@ test("ファイルの読み書きやコマンドの実行は、モデルが呼�
   await api.run("x");
   assert.equal(api.results().length, 2);
   for (const result of api.results()) assert.match(result, /No such tool|not available|not enabled/i);
+});
+
+test("中心の道具を Claude に使わせ、結果を返す。ほかのツールは動かない", async (t) => {
+  const calls: unknown[] = [];
+  const api = await fakeApi(t, [
+    { tool: "mcp__du__shell", input: { command: "ls" } }, { tool: "Bash", input: { command: "echo ran" } }, { tool: "mcp__du__shell", input: { command: 1 } }, "答え",
+  ], {}, {
+    tools: [],
+    functions: [{ name: "shell", description: "コマンドを動かす", input: object({ command: string() }) }],
+    callTool: async (name, input) => { calls.push([name, input]); return { ok: true, text: "README.md" }; },
+  });
+  const result = await api.run("x");
+  assert.ok(result.kind === "answer" && result.text === "答え", JSON.stringify(result));
+  assert.deepEqual(calls, [["shell", { command: "ls" }]]);
+  const [listed, bash, wrong] = api.results();
+  assert.match(listed ?? "", /README\.md/);
+  assert.match(bash ?? "", /No such tool|not available|not enabled/i);
+  assert.match(wrong ?? "", /command/);
 });
 
 // 残りの欄は SDK の型にないので、SDK を上げて届かなくなったら、ここで気づく。

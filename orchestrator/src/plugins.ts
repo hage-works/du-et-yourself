@@ -1,15 +1,18 @@
 import type { Config } from "@du-et-yourself/core/config";
 import type {
-  AuthPlugin, AuthPluginFactory, BackingStore, BackingStoreFactory, ModelPlugin, ModelPluginFactory, PluginContext,
+  AuthPlugin, AuthPluginFactory, BackingStore, BackingStoreFactory, ModelPlugin, ModelPluginFactory, PluginContext, ToolPlugin, ToolPluginFactory,
 } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import claudePro from "@du-et-yourself/plugin-claude-pro";
+import github from "@du-et-yourself/plugin-github";
 import llamaServer from "@du-et-yourself/plugin-llama-server";
 import password from "@du-et-yourself/plugin-password";
 import sheets from "@du-et-yourself/plugin-sheets";
+import ssh from "@du-et-yourself/plugin-ssh";
 
 /** 使えるプラグイン。足すときは、パッケージを作ってここに並べる。どれを使うかは config.yaml で選ぶ。 */
 const MODELS: ModelPluginFactory[] = [claudePro, llamaServer];
+const TOOLS: ToolPluginFactory[] = [ssh, github];
 const STORES: BackingStoreFactory[] = [sheets];
 const AUTHS: AuthPluginFactory[] = [password];
 
@@ -31,6 +34,13 @@ export function createModels(config: Config, context: PluginContext): Map<string
     if (missing) throw new ConfigError(`Bot「${bot.id}」の道具 ${missing} は、モデルのプラグイン ${plugin?.name ?? bot.llm} では使えません`);
   }
   return models;
+}
+
+/** 設定の tools の名前から、道具のプラグインを引けるようにする。 */
+export function createTools(config: Config, context: PluginContext): Map<string, ToolPlugin> {
+  return new Map(
+    Object.entries(config.tools).map(([name, { plugin, settings }]) => [name, find(TOOLS, plugin, `tools.${name}.plugin`).create(settings, context)]),
+  );
 }
 
 export function createBackingStore({ store }: Config, context: PluginContext): BackingStore | null {

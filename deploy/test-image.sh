@@ -10,7 +10,7 @@ limits=(--read-only --tmpfs /tmp:mode=1777 --user 1000:1000 --cap-drop ALL --sec
 
 config="$(mktemp -d)"
 cleanup() {
-  docker rm --force "${name}" "${name}-redis" >/dev/null 2>&1 || true
+  docker rm --force "${name}" "${name}-relay" "${name}-redis" >/dev/null 2>&1 || true
   docker network rm "${name}" >/dev/null 2>&1 || true
   rm -rf "${config}"
 }
@@ -73,6 +73,23 @@ echo "画面を配信した"
 # Claude Agent SDK が起動する Claude Code が、このイメージの OS で動くか。
 docker exec --env HOME=/tmp "${name}" sh -c \
   '"$(find /app/node_modules/.pnpm -path "*claude-agent-sdk-linux*" -name claude -type f | head -n 1)" --version'
+
+docker exec "${name}" ssh -V
+
+# 作業環境から外へ出る口も、同じイメージで動く。
+printf 'write: [octo/app]\nbranchPrefix: duet/\n' > "${config}/relay.yaml"
+chmod a+r "${config}/relay.yaml"
+docker run --detach --name "${name}-relay" --network "${name}" "${limits[@]}" --workdir /app/relay \
+  --volume "${config}:/etc/du-et-yourself:ro" --env RELAY_CONFIG_PATH=/etc/du-et-yourself/relay.yaml --env GITHUB_TOKEN=dummy \
+  --publish 127.0.0.1::8081 "${image}" >/dev/null
+relay="$(docker port "${name}-relay" 8081/tcp)"
+for _ in $(seq 30); do
+  if curl --silent --fail --noproxy 127.0.0.1 "http://${relay}/healthz" >/dev/null; then break; fi
+  sleep 1
+done
+status="$(curl --silent --noproxy 127.0.0.1 --output /dev/null --write-out '%{http_code}' "http://${relay}/git/octo/other/info/refs?service=git-upload-pack")"
+[[ "${status}" == 403 ]]
+echo "中継が動き、許していないリポジトリを断る"
 
 docker stop --time 30 "${name}" >/dev/null
 test "$(docker inspect --format '{{.State.ExitCode}}' "${name}")" = 0

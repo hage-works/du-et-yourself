@@ -94,6 +94,27 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .message.user .text { padding: 10px 14px; border-radius: 10px; background: var(--panel); text-align: left; }
 .message.sending .text { background: none; border: 1px dashed var(--quiet); }
 .message.notice .text { padding-left: 12px; border-left: 3px solid var(--alert); }
+.message.decision { color: var(--quiet); font-size: 13px; }
+.steps, .approval { min-width: 0; }
+.steps summary { cursor: pointer; color: var(--quiet); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps summary strong { font-weight: 600; }
+.steps summary code { font: 0.95em ui-monospace, Menlo, monospace; }
+.steps ol { margin: 6px 0 0 6px; padding-left: 12px; border-left: 1px solid var(--line); display: grid; gap: 4px; }
+.steps ol li { min-width: 0; }
+.steps .state { margin-left: 8px; }
+.steps .state.failed, .steps .state.unknown { color: var(--alert); }
+.step-body { display: grid; gap: 6px; margin: 6px 0; }
+.step-body pre { margin: 0; padding: 8px 12px; max-height: 320px; overflow: auto; border-radius: 6px; background: var(--panel); font: 12px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval { padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); display: grid; gap: 8px; overflow-wrap: anywhere; }
+.approval.waiting { border-color: var(--accent); }
+.approval-title { color: var(--quiet); font-size: 13px; }
+.approval.waiting .approval-title { color: var(--accent); font-weight: 600; }
+.approval summary { cursor: pointer; color: var(--quiet); font-size: 13px; }
+.approval dl { display: grid; gap: 6px; margin-top: 6px; max-height: 40dvh; overflow: auto; font-size: 13px; }
+.approval dt { color: var(--quiet); }
+.approval dd { white-space: pre-wrap; }
+.approval-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.threads .asking { color: var(--alert); }
 .conversation footer { width: 100%; max-width: 808px; margin: 0 auto; padding: 8px 24px 20px; display: grid; gap: 8px; }
 .stop { display: flex; justify-content: flex-end; align-items: center; gap: 12px; font-size: 13px; color: var(--quiet); }
 

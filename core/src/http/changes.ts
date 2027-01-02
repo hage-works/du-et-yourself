@@ -98,13 +98,15 @@ async function takeSnapshot(store: RedisStore): Promise<Snapshot> {
 }
 
 async function resolveChanges(store: RedisStore, changes: Change[]): Promise<Changes> {
-  const idsOf = (type: "threads" | "messages") =>
+  const idsOf = (type: "threads" | "messages" | "steps") =>
     [...new Set(changes.flatMap((change) => (change.type === type ? [change.id] : [])))];
-  const [messages, threads] = await Promise.all([store.viewMessages(idsOf("messages")), store.viewThreads(idsOf("threads"))]);
+  const [messages, steps, threads] = await Promise.all([
+    store.viewMessages(idsOf("messages")), store.viewSteps(idsOf("steps")), store.viewThreads(idsOf("threads")),
+  ]);
   const texts = changes.flatMap((change) => {
     if (change.type !== "text") return [];
     const { type: _type, ...delta } = change;
     return [delta];
   });
-  return { texts, messages, threads };
+  return { texts, messages, steps, threads };
 }

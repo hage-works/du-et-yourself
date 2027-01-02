@@ -11,10 +11,14 @@
     "check": "tsc",
     "test": "node --test test/*.test.ts"
   },
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./plugin": "./src/plugin.ts"
+  },
   "dependencies": {
     "@du-et-yourself/core": "workspace:*",
-    "@logtape/logtape": "catalog:"
+    "@logtape/logtape": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

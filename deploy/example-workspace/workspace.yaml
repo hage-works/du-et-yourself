@@ -1,0 +1,75 @@
+# 作業環境の見本。モデルが書いたコマンドが動くので、鍵と Kubernetes のトークンを置かない。
+# 作業フォルダーは Pod と一緒に消える。残したい変更は、Bot が push する。
+apiVersion: v1
+kind: Service
+metadata:
+  name: workspace
+spec:
+  selector:
+    app.kubernetes.io/name: workspace
+  ports:
+    - name: ssh
+      port: 2222
+      targetPort: ssh
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workspace
+spec:
+  # 会話の作業フォルダーが分かれないように、1 つだけ動かす。
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: workspace
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: workspace
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: workspace
+          # 2222 番で sshd を動かし、bash、git と、仕事で使う道具が入ったイメージ。
+          image: REPLACE
+          ports:
+            - name: ssh
+              containerPort: 2222
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: ssh
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: work
+              mountPath: /workspace
+            # sshd のホスト鍵と、Bot の公開鍵（authorized_keys）
+            - name: sshd
+              mountPath: /etc/workspace-sshd
+              readOnly: true
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: sshd
+          secret:
+            secretName: workspace-sshd
+            defaultMode: 0440

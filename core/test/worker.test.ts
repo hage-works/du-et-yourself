@@ -99,11 +99,11 @@ test("別の Pod で押した「停止」が、実行中のタスクを止め、
   const thread = await say(store, "A");
   await until("実行の開始", () => runs === 1);
   await say(store, "B", thread);
-  assert.equal(await other.stop(thread), true);
+  assert.equal((await other.stop(thread)).stopped, true);
   await until("停止", idle(store, thread));
   assert.equal(runs, 1);
   assert.deepEqual(await texts(store, thread, "notice"), ["停止しました。"]);
-  assert.equal(await other.stop(thread), false);
+  assert.equal((await other.stop(thread)).stopped, false);
 });
 
 test("Pod が落ちると、別の Pod が同じタスクを引き取り、古い Pod の書き込みは拒否される", async (t) => {

@@ -1,5 +1,5 @@
 import type { Availability, Tool } from "./ports.ts";
-import type { Message, User } from "./records.ts";
+import type { ApprovalRequest, Message, TaskStep, User } from "./records.ts";
 
 /** 画面（web/）と受け渡す形。画面はこれを Redis の写しとして持つ。 */
 
@@ -13,11 +13,16 @@ export type ThreadView = {
   createdAt: number;
   updatedAt: number;
   state: ThreadState;
+  /** 許可を待っている道具があれば、その期限。 */
+  waitingUntil: number | null;
   /** 会話が変わるたびに増える。小さいほうが古い。 */
   revision: number;
 };
 
 export type MessageView = Message & { id: string };
+
+/** 道具を 1 回使ったこと。許可の要る道具なら、尋ねた許可も付く。 */
+export type StepView = TaskStep & { id: string; approval?: ApprovalRequest };
 
 /** 答えの途中経過。答え終えると、同じ taskId のメッセージに置き換わる。 */
 export type Draft = { threadId: string; taskId: string; attempt: number; text: string };
@@ -28,11 +33,11 @@ export type TextDelta = Draft & { offset: number };
 /** 変化の窓口が最初に流す、いまの全体。メッセージは会話ごとに GET /api/threads/:id で取る。 */
 export type Snapshot = { threads: ThreadView[]; drafts: Draft[] };
 
-/** 変化の窓口が続けて流す差分。texts、messages、threads の順に当てる。 */
-export type Changes = { texts: TextDelta[]; messages: MessageView[]; threads: ThreadView[] };
+/** 変化の窓口が続けて流す差分。texts、messages、steps、threads の順に当てる。 */
+export type Changes = { texts: TextDelta[]; messages: MessageView[]; steps: StepView[]; threads: ThreadView[] };
 
-/** 会話を開いたとき、作ったとき、指示を送ったときに返す。送ったときの messages は、受け付けた指示だけ。 */
-export type ThreadDetail = { thread: ThreadView; messages: MessageView[] };
+/** 会話を開いたとき、作ったとき、指示や許可を送ったときに返す。送ったときの messages と steps は、送ったことで変わったものだけ。 */
+export type ThreadDetail = { thread: ThreadView; messages: MessageView[]; steps: StepView[] };
 
 /** llm は、選ばずに送ったときに答えるモデル。 */
 export type BotView = { id: string; name: string; llm: string };

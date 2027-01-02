@@ -2,9 +2,10 @@ import {
   createCollection, localOnlyCollectionOptions, type Collection, type CollectionConfig, type SyncConfig,
 } from "@tanstack/react-db";
 import type { ModelChoice } from "@du-et-yourself/core/records";
-import type { Changes, Draft, MessageView, Snapshot, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
+import type { Changes, Draft, MessageView, Snapshot, StepView, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
 import { api, ApiError, reasonOf } from "./api.ts";
 import { applyDelta } from "./draft.ts";
+import { progressOf } from "./steps.ts";
 
 /**
  * Redis の写し。
@@ -75,10 +76,12 @@ const threadTable = new SyncedTable<ThreadView>("threads", (thread) => thread.id
   },
 });
 const messageTable = new SyncedTable<MessageView>("messages", (message) => message.id);
+const stepTable = new SyncedTable<StepView>("steps", (step) => step.id);
 const draftTable = new SyncedTable<Draft>("drafts", (draft) => draft.threadId);
 
 export const threads = threadTable.collection;
 export const messages = messageTable.collection;
+export const steps = stepTable.collection;
 export const drafts = draftTable.collection;
 
 /** Redis に記録されたと確かめられていない指示。確かめられたら消え、messages の行だけが残る。 */
@@ -116,13 +119,22 @@ function applyMessages(rows: MessageView[]): void {
   dropArrived();
 }
 
+/** 取りに行った返事より先に、新しい変化が届いていることがあるので、後戻りはさせない。 */
+function applySteps(rows: StepView[]): void {
+  stepTable.apply(rows.filter((row) => {
+    const current = stepTable.rows.get(row.id);
+    return !current || progressOf(row) >= progressOf(current);
+  }));
+}
+
 /** 返事は受け取れなかったが、Redis には届いていた指示を片付ける。 */
 function dropArrived(): void {
   const arrived = outgoing.toArray.filter((row) => row.unanswered && messageTable.rows.has(row.id));
   if (arrived.length > 0) outgoing.delete(arrived.map((row) => row.id));
 }
 
-function applyDetail({ thread, messages }: ThreadDetail): void {
+function applyDetail({ thread, messages, steps }: ThreadDetail): void {
+  applySteps(steps);
   applyMessages(messages);
   applyThreads([thread]);
 }
@@ -137,6 +149,7 @@ function applyChanges(changes: Changes): void {
   for (const { id, state } of changes.threads) {
     if (state === "idle" || state === "queued") next.set(id, undefined);
   }
+  applySteps(changes.steps);
   applyMessages(changes.messages);
   draftTable.apply(
     [...next.values()].filter((draft) => draft !== undefined),
@@ -197,6 +210,11 @@ async function deliver(id: string): Promise<void> {
   }
 }
 
+/** 許可を待っている道具に返事をする。Redis に記録できなければ、失敗の理由で reject する。 */
+export async function decide(stepId: string, decision: "approve" | "reject"): Promise<void> {
+  applyDetail(await api.decide(stepId, decision));
+}
+
 /** 停止する。Redis に記録できなければ、失敗の理由で reject する。 */
 export async function stop(threadId: string): Promise<void> {
   await threads.update(threadId, (draft) => { draft.state = "stopping"; }).when("settled");
@@ -228,7 +246,7 @@ const SILENCE_MS = 40_000;
 
 /** 写しを保つ。戻り値を呼ぶとやめる。 */
 export function startReplica(): () => void {
-  for (const table of [threadTable, messageTable, draftTable]) table.start();
+  for (const table of [threadTable, messageTable, stepTable, draftTable]) table.start();
 
   let source: EventSource | undefined;
   let position: string | null = null;
@@ -326,6 +344,7 @@ async function applySnapshot(snapshot: Snapshot): Promise<void> {
   if (others.length > 0) loaded.delete(others);
   threadTable.replace(snapshot.threads);
   messageTable.replace(detail?.messages ?? []);
+  stepTable.replace(detail?.steps ?? []);
   dropArrived();
   draftTable.replace(snapshot.drafts);
   if (detail) applyThreads([detail.thread]);

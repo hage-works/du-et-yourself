@@ -3,7 +3,7 @@ import type { Config } from "../config.ts";
 import type { AuthPlugin, ModelPlugin } from "../ports.ts";
 import { readQuotas } from "../quotas.ts";
 import { ID_PATTERN, newId } from "../id.ts";
-import type { Message, ModelChoice, NewRecord, Thread, User } from "../records.ts";
+import type { ApprovalRequest, Message, ModelChoice, NewRecord, TaskStep, Thread, User } from "../records.ts";
 import type { ModelCatalog } from "../models.ts";
 import { today } from "../time.ts";
 import type { BotView, Status, ThreadDetail, ThreadView } from "../views.ts";
@@ -110,6 +110,10 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
       if (action === undefined && method === "GET") return json(await showThread(thread));
       if (action === "messages" && method === "POST") return json(await addMessage(id, await body(request), user), 202);
       if (action === "stop" && method === "POST") return json({ thread: await stop(id, user) });
+    } else if (resource === "steps") {
+      if (!ID_PATTERN.test(id)) throw new HttpError(404, "見つかりません");
+      if (action === "output" && method === "GET") return json({ output: await store.stepOutput(id) });
+      if (action === "decision" && method === "POST") return json(await decideStep(id, await body(request), user), 202);
     }
     throw new HttpError(404, "見つかりません");
   }
@@ -139,7 +143,8 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
   }
 
   async function showThread(thread: ThreadView): Promise<ThreadDetail> {
-    return { thread, messages: (await store.listMessages(thread.id)).map(({ id, data }) => ({ id, ...data })) };
+    const [messages, steps] = await Promise.all([store.listMessages(thread.id), store.listSteps(thread.id)]);
+    return { thread, messages: messages.map(({ id, data }) => ({ id, ...data })), steps };
   }
 
   /** 最初の指示と一緒に会話を作る。ここより後に会話の記録を書くのは、タスクを取った Pod だけ。 */
@@ -165,7 +170,35 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
   async function accepted(threadId: string, messageId: string): Promise<ThreadDetail> {
     const [[thread], messages] = await Promise.all([store.viewThreads([threadId]), store.viewMessages([messageId])]);
     if (!thread) throw new HttpError(409, "この指示は、別の会話で受け付けています");
-    return { thread, messages };
+    return { thread, messages, steps: [] };
+  }
+
+  /** 許可への返事も指示と同じ列に並べる。許可されたことは、列から取った Pod が 1 回だけ行う。 */
+  async function decideStep(id: string, { decision }: Record<string, unknown>, user: User | null): Promise<ThreadDetail> {
+    if (decision !== "approve" && decision !== "reject") throw new HttpError(400, "decision に approve か reject を入れてください");
+    const [view] = await store.viewSteps([id]);
+    if (!view?.approval) throw new HttpError(404, "許可を尋ねた記録が見つかりません");
+    const { id: _id, approval, ...step } = view;
+    const { threadId } = step;
+    const now = Date.now();
+    if (approval.state === "waiting" && approval.expiresAt <= now) throw new HttpError(409, "許可を待つ期限（24 時間）が過ぎました。必要なら、もう一度頼んでください");
+    const approved = decision === "approve";
+    const text = `${approved ? "許可しました" : "断りました"}: ${approval.summary}`;
+    const messageId = newId(now);
+    const decided: ApprovalRequest = { ...approval, state: approved ? "approved" : "rejected", decidedAt: now, ...(user && { decidedBy: user }) };
+    const rejected: TaskStep = { ...step, state: "rejected", finishedAt: now };
+    const message: Message = {
+      threadId, role: "decision", text, createdAt: now, stepId: id, choice: { by: "person", llm: approval.llm }, ...(user && { author: user }),
+    };
+    const result = await store.submit(threadId, messageId, [
+      { table: "approvals", id, data: decided },
+      ...(approved ? [] : [{ table: "task_steps" as const, id, data: rejected }]),
+      { table: "messages", id: messageId, data: message },
+    ], id);
+    if (result !== "accepted") throw new HttpError(409, "この許可には、もう返事があります");
+    log.info("許可に返事がありました", { threadId, stepId: id, decision, userId: user?.id });
+    await store.confirmDurable();
+    return { ...(await accepted(threadId, messageId)), steps: await store.viewSteps([id]) };
   }
 
   function modelChoice(value: unknown): ModelChoice | undefined {
@@ -191,7 +224,12 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
 
   async function stop(threadId: string, user: User | null) {
     log.info("停止を受け付けました", { threadId, userId: user?.id });
-    await store.stop(threadId);
+    const { dropped } = await store.stop(threadId);
+    // 始める前に取り消した指示が許可への返事なら、許可されたことも行わない。
+    const undone = await store.viewSteps((await store.viewMessages(dropped)).flatMap((message) => message.stepId ?? []));
+    await store.write(undone.filter(({ state }) => state === "waiting").map(({ id, approval: _approval, ...step }) => ({
+      table: "task_steps", id, data: { ...step, state: "stopped", finishedAt: Date.now() },
+    })));
     await store.confirmDurable();
     return (await store.viewThreads([threadId]))[0];
   }

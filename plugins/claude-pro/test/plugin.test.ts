@@ -44,7 +44,7 @@ async function run(messages: object[], request: { resume?: { sessionId: string; 
     },
   });
   const result = await plugin.run({
-    threadId: "t", model: "m", systemPrompt: "s", prompt: "p", tools: request.tools ?? [], signal: new AbortController().signal,
+    threadId: "t", model: "m", systemPrompt: "s", prompt: "p", tools: request.tools ?? [], functions: [], callTool: async () => ({ ok: true, text: "" }), signal: new AbortController().signal,
     onText: (text) => seen.push(text), ...(request.resume && { resume: request.resume }),
   });
   return { result, options: options!, seen, quota: await plugin.quota!() };

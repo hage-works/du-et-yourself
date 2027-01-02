@@ -10,17 +10,21 @@
   "scripts": {
     "start": "node src/main.ts",
     "check": "tsc",
+    "eval": "node eval/main.ts",
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "@du-et-yourself/core": "workspace:*",
     "@du-et-yourself/plugin-claude-pro": "workspace:*",
+    "@du-et-yourself/plugin-github": "workspace:*",
     "@du-et-yourself/plugin-llama-server": "workspace:*",
     "@du-et-yourself/plugin-password": "workspace:*",
     "@du-et-yourself/plugin-sheets": "workspace:*",
+    "@du-et-yourself/plugin-ssh": "workspace:*",
     "@logtape/logtape": "catalog:"
   },
   "devDependencies": {
+    "@du-et-yourself/relay": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:"
   }

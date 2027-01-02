@@ -1,5 +1,5 @@
 import { parse } from "yaml";
-import { TOOLS, type Tool } from "./ports.ts";
+import { TOOLS, type Approval, type Tool } from "./ports.ts";
 import { ConfigError, dict, known, text, type Dict } from "./settings.ts";
 
 export type BotConfig = {
@@ -8,8 +8,21 @@ export type BotConfig = {
   /** 使うモデルのプラグイン。models の名前で指す。 */
   llm: string;
   systemPrompt: string;
-  /** 持たせる道具。書かなければ会話だけをする。 */
+  /** 持たせる道具のうち、モデルの提供元が備えているもの。 */
   tools: Tool[];
+  /** 持たせる道具のうち、設定の tools に書いたもの。その名前。 */
+  toolsets: string[];
+  /** 1 つの指示で、toolsets の道具を使える回数。 */
+  maxSteps: number;
+};
+
+export type ToolsetConfig = {
+  /** プラグインの名前。 */
+  plugin: string;
+  /** 道具ごとの扱い。書かなければプラグインの既定。off の道具は持たせない。 */
+  approval: Record<string, Approval | "off">;
+  /** プラグインに渡す設定。中身はプラグインが確かめる。 */
+  settings: Dict;
 };
 
 export type ModelConfig = {
@@ -34,30 +47,40 @@ export type PluginChoice = {
 export type Config = {
   bots: BotConfig[];
   models: Record<string, ModelConfig>;
+  /** Bot に持たせる道具。bots の tools に名前を書いた Bot だけが使える。 */
+  tools: Record<string, ToolsetConfig>;
   /** 本体。 */
   store: PluginChoice;
   /** 画面と /api を開く人の確かめ方。書き忘れて開けたままにしないよう、none も明示して書かせる。 */
   auth: PluginChoice;
 };
 
+/** 直して、確かめて、送るまでの作業が終わる回数。 */
+const DEFAULT_MAX_STEPS = 80;
+
 export function parseConfig(source: string): Config {
   const root = dict(parse(source), "config");
-  known(root, ["bots", "models", "store", "auth"], "config");
+  known(root, ["bots", "models", "tools", "store", "auth"], "config");
 
   const models: Record<string, ModelConfig> = {};
   for (const [name, raw] of Object.entries(dict(root.models, "models"))) {
     const path = `models.${name}`;
     const { plugin, model, maxRunsPerDay, description, ...settings } = dict(raw, path);
-    if (!Number.isInteger(maxRunsPerDay) || (maxRunsPerDay as number) < 1) {
-      throw new ConfigError(`${path}.maxRunsPerDay に 1 以上の整数を書いてください`);
-    }
     models[name] = {
       plugin: text(plugin, `${path}.plugin`),
       model: text(model, `${path}.model`),
-      maxRunsPerDay: maxRunsPerDay as number,
+      maxRunsPerDay: positive(maxRunsPerDay, `${path}.maxRunsPerDay`),
       ...(description !== undefined && { description: text(description, `${path}.description`) }),
       settings,
     };
+  }
+
+  const tools: Record<string, ToolsetConfig> = {};
+  for (const [name, raw] of Object.entries(root.tools === undefined ? {} : dict(root.tools, "tools"))) {
+    const path = `tools.${name}`;
+    if ((TOOLS as readonly string[]).includes(name)) throw new ConfigError(`${path} の名前は、モデルの提供元の道具と重なるので使えません`);
+    const { plugin, approval, ...settings } = dict(raw, path);
+    tools[name] = { plugin: text(plugin, `${path}.plugin`), approval: parseApproval(approval, `${path}.approval`), settings };
   }
 
   if (!Array.isArray(root.bots) || root.bots.length === 0) {
@@ -66,7 +89,7 @@ export function parseConfig(source: string): Config {
   const bots = root.bots.map((raw, index): BotConfig => {
     const path = `bots[${index}]`;
     const bot = dict(raw, path);
-    known(bot, ["id", "name", "llm", "systemPrompt", "tools"], path);
+    known(bot, ["id", "name", "llm", "systemPrompt", "tools", "maxSteps"], path);
     const llm = text(bot.llm, `${path}.llm`);
     if (!Object.hasOwn(models, llm)) throw new ConfigError(`${path}.llm の ${llm} が models にありません`);
     return {
@@ -74,24 +97,39 @@ export function parseConfig(source: string): Config {
       name: text(bot.name, `${path}.name`),
       llm,
       systemPrompt: text(bot.systemPrompt, `${path}.systemPrompt`),
-      tools: parseTools(bot.tools, `${path}.tools`),
+      ...parseTools(bot.tools, Object.keys(tools), `${path}.tools`),
+      maxSteps: bot.maxSteps === undefined ? DEFAULT_MAX_STEPS : positive(bot.maxSteps, `${path}.maxSteps`),
     };
   });
   if (new Set(bots.map((bot) => bot.id)).size !== bots.length) {
     throw new ConfigError("bots の id が重複しています");
   }
 
-  return { bots, models, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth") };
+  return { bots, models, tools, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth") };
 }
 
-function parseTools(raw: unknown, path: string): Tool[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) throw new ConfigError(`${path} は [${TOOLS.join(", ")}] の形で書いてください`);
-  return raw.map((name) => {
-    const tool = TOOLS.find((candidate) => candidate === name);
-    if (!tool) throw new ConfigError(`${path} の ${String(name)} は使えません。使えるのは ${TOOLS.join("、")} です`);
-    return tool;
-  });
+function parseTools(raw: unknown, toolsets: string[], path: string): Pick<BotConfig, "tools" | "toolsets"> {
+  if (raw === undefined) return { tools: [], toolsets: [] };
+  const names = [...TOOLS, ...toolsets];
+  if (!Array.isArray(raw)) throw new ConfigError(`${path} は [${names.join(", ")}] の形で書いてください`);
+  const unknown = raw.find((name) => !names.includes(name));
+  if (unknown !== undefined) throw new ConfigError(`${path} の ${String(unknown)} は使えません。使えるのは ${names.join("、")} です`);
+  return { tools: TOOLS.filter((name) => raw.includes(name)), toolsets: toolsets.filter((name) => raw.includes(name)) };
+}
+
+function parseApproval(raw: unknown, path: string): ToolsetConfig["approval"] {
+  if (raw === undefined) return {};
+  return Object.fromEntries(Object.entries(dict(raw, path)).map(([tool, value]) => {
+    // YAML の古い書き方の off は、false として読まれることがある。
+    const setting = value === false ? "off" : value;
+    if (setting !== "run" && setting !== "ask" && setting !== "off") throw new ConfigError(`${path}.${tool} には run、ask、off のどれかを書いてください`);
+    return [tool, setting];
+  }));
+}
+
+function positive(value: unknown, path: string): number {
+  if (!Number.isInteger(value) || (value as number) < 1) throw new ConfigError(`${path} に 1 以上の整数を書いてください`);
+  return value as number;
 }
 
 function parseChoice(raw: unknown, path: string): PluginChoice {
