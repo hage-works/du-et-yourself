@@ -10,7 +10,7 @@ const bot = { tools: [], toolsets: [], maxSteps: 80, systemPrompt: "見本" };
 
 export const config: Config = {
   models: {
-    claude: { plugin: "claude-pro", model: "claude-opus", maxRunsPerDay: 50, description: "難しい判断に向く。利用枠がある", settings: {} },
+    claude: { plugin: "claude-pro", model: "claude-opus-5-6", maxRunsPerDay: 50, description: "難しい判断に向く。利用枠がある", settings: {} },
     home: { plugin: "llama-server", model: "local-35b", maxRunsPerDay: 500, description: "家の機械で動く。利用枠を使わない", settings: {} },
   },
   bots: [{ ...bot, id: "secretary", name: "秘書", llm: "claude" }, { ...bot, id: "engineer", name: "エンジニア", llm: "home" }],
@@ -52,7 +52,7 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
     });
     return id;
   };
-  const claude = { llm: "claude", model: "claude-opus", chosenBy: "person" as const };
+  const claude = { llm: "claude", model: "claude-opus-5-6", effort: "medium" as const, chosenBy: "person" as const };
   const local = { llm: "home", model: "local-35b", chosenBy: "default" as const };
 
   const app = channelOf("買い物アプリ", "octo/shop を直す。\n- PR は小さく分ける。\n- 文は日本語で書く。");
@@ -118,7 +118,7 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
     return id;
   };
   const weekday = { title: "朝の Issue の確認", prompt: "octo/shop に新しい Issue が来ていないかを見て、来ていたら、中身と、急ぐかどうかを伝える" };
-  schedule({ ...weekday, when: { repeat: "weekly", days: ["mon", "tue", "wed", "thu", "fri"], time: "09:00" }, llm: "home", lastAt: at(5), lastThreadId: tax });
+  schedule({ ...weekday, when: { repeat: "weekly", days: ["mon", "tue", "wed", "thu", "fri"], time: "09:00" }, pick: { llm: "claude", model: "claude-sonnet-5-6", effort: "low" }, lastAt: at(5), lastThreadId: tax });
   schedule({ title: "部品の更新", prompt: "octo/shop の部品に新しい版が出ていないかを調べ、あれば更新の PR を作る", when: { repeat: "monthly", day: 31, time: "21:00" }, state: "off", nextAt: null });
   schedule({ title: "とても長い名前を付けた予定が一覧で崩れないことを確かめるための見本", prompt: "買い物の一覧を見直すように伝える", when: { repeat: "interval", minutes: 180, from: at(12) } });
   const watch = newId();

@@ -1,5 +1,5 @@
 import type { ZodObject, infer as Infer } from "zod";
-import type { StoredRecord, Usage, User } from "./records.ts";
+import type { Effort, StoredRecord, Usage, User } from "./records.ts";
 import type { Dict } from "./settings.ts";
 import type { Quota } from "./views.ts";
 
@@ -105,6 +105,8 @@ export type ToolPlugin = {
 export type ModelRequest = {
   threadId: string;
   model: string;
+  /** 対応しているモデルにだけ付く。 */
+  effort?: Effort;
   systemPrompt: string;
   prompt: string;
   /** この Bot に使わせてよい、提供元の道具。ここにないものは使わせない。 */
@@ -144,10 +146,29 @@ export type ModelResult =
 export type Availability = { ready: true } | { ready: false; reason: string };
 
 /** 差し込み口: モデル。 */
+export type ModelSpec = {
+  /** 提供元に渡す名前。 */
+  id: string;
+  /** 人に見せる名前。 */
+  name: string;
+  /** 向き不向き。選ぶ人と AI に見せる。 */
+  note?: string;
+  /** 対応しているエフォートの段階。対応していなければ空。 */
+  efforts: readonly Effort[];
+  /** 選ばなかったときの段階。 */
+  effort?: Effort;
+  /** 契約の枠の外で料金がかかることがあるなど、設定に名前を書いたときだけ選べるようにする。 */
+  byName?: true;
+};
+
 export type ModelPlugin = {
   name: string;
   /** この提供元が備えている道具。 */
   tools: readonly Tool[];
+  /** この契約や機械で選べるモデル。なければ、設定に書いたモデルだけで、エフォートは選べない。 */
+  models?: readonly ModelSpec[];
+  /** 呼んでみて、この契約では使えないと分かったモデルと、その理由。 */
+  refused?(): Promise<Record<string, string>>;
   /** signal で止められたときは、例外を投げるか failed を返す。 */
   run(request: ModelRequest): Promise<ModelResult>;
   /** いま呼べるかを、モデルを動かさずに確かめる。なければ、いつでも呼べるとみなす。画面が開いている間、繰り返し呼ばれる。 */

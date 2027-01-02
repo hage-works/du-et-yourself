@@ -140,7 +140,7 @@ async function runTask(task: EvalTask): Promise<Result> {
     });
 
     const ask = async (prompt: string, resume?: ModelRequest["resume"]) => {
-      const tools = new ToolRun({ store, claim, bot, toolbox, llm: "home", signal, own });
+      const tools = new ToolRun({ store, claim, bot, toolbox, pick: { llm: "home" }, signal, own });
       const result = await plugin.run({
         threadId: claim.threadId, model: values.model!, systemPrompt, prompt, tools: [],
         functions: [...own, ...toolbox.specs(bot)],

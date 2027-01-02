@@ -7,6 +7,8 @@ import { createApp } from "@du-et-yourself/core/http/app";
 import { createNodeServer } from "@du-et-yourself/core/http/node";
 import { loadSite } from "@du-et-yourself/core/http/site";
 import { ModelCatalog } from "@du-et-yourself/core/models";
+import { fillOptions } from "@du-et-yourself/core/options";
+import { MODELS } from "@du-et-yourself/plugin-claude-pro/models";
 import type { ModelPlugin } from "@du-et-yourself/core/ports";
 import { RedisStore } from "@du-et-yourself/core/redis/store";
 import { Chrome } from "./chrome.ts";
@@ -24,6 +26,8 @@ const model = (name: string): ModelPlugin => ({ name, tools: [], run: async () =
 const plugins = new Map<string, ModelPlugin>([
   ["claude", {
     ...model("claude-pro"),
+    models: MODELS,
+    refused: async () => ({ "claude-opus-5-5": "この契約では使えません" }),
     quota: async () => ({
       windows: [{ label: "5 時間", usedPercent: 38, resetsAt: Date.now() + 2 * 3_600_000 }, { label: "週", usedPercent: 84, resetsAt: Date.now() + 70 * 3_600_000 }],
       credits: { remaining: null, note: "残っていません" }, asOf: Date.now() - 120_000,
@@ -31,6 +35,7 @@ const plugins = new Map<string, ModelPlugin>([
   }],
   ["home", model("llama-server")],
 ]);
+fillOptions(config, plugins);
 const port = 8097;
 const origin = `http://localhost:${port}`;
 const server = createNodeServer(createApp({
@@ -47,6 +52,8 @@ const PAGES: { name: string; path: string; ready: string; then?: string }[] = [
   { name: "channel-tools", path: paths.channel, ready: ".approval.waiting", then: "document.querySelectorAll('.channel-tools > details').forEach((d) => { d.open = true })" },
   { name: "approval", path: paths.asking, ready: ".approval.waiting" },
   { name: "thread-top", path: paths.asking, ready: ".approval.waiting", then: "document.querySelector('.scroller').scrollTop = 0; document.querySelector('.steps details').open = true" },
+  // 閉じた一覧は中身が写らないので、開いた形にして撮る。
+  { name: "models", path: paths.channel, ready: ".models select", then: "document.querySelectorAll('.models select').forEach((s) => { s.size = s.options.length })" },
   { name: "working", path: paths.working, ready: ".steps" },
   { name: "memory", path: "/memory", ready: ".memories li" },
   { name: "schedule", path: "/schedule", ready: ".memories li" },

@@ -11,7 +11,10 @@
     "check": "tsc",
     "test": "node --test test/*.test.ts"
   },
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./models": "./src/models.ts"
+  },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.358",
     "@du-et-yourself/core": "workspace:*",

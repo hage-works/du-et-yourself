@@ -8,10 +8,11 @@ import type { BotConfig, Config } from "./config.ts";
 import { newId } from "./id.ts";
 import { memoriesFor, memoryContext, memoryGuide, memoryTools } from "./memory.ts";
 import { ModelCatalog } from "./models.ts";
+import { pickByKey, resolve, usual, type Resolved } from "./options.ts";
 import { systemPromptOf } from "./prompt.ts";
 import { scheduleGuide, scheduleTools } from "./schedules.ts";
 import type { ModelPlugin, ModelRequest, ModelResult } from "./ports.ts";
-import type { AnsweredBy, LlmCall, Message, NewRecord, Task, Thread } from "./records.ts";
+import type { AnsweredBy, LlmCall, Message, ModelChoice, ModelPick, NewRecord, Task, Thread } from "./records.ts";
 import { today } from "./time.ts";
 import { carryOut, closeInterrupted, describeDecision, Toolbox, ToolRun } from "./tools.ts";
 import type { StepView } from "./views.ts";
@@ -229,12 +230,12 @@ export class Worker {
   ): Promise<AnsweredBy | { undecided: string }> {
     const choice = claim.messageIds
       .map((id) => messages.find((message) => message.id === id)?.data.choice)
-      .findLast((candidate) => candidate !== undefined);
-    const named = (llm: string, chosenBy: AnsweredBy["chosenBy"]): AnsweredBy | { undecided: string } => {
-      const model = this.config.models[llm];
-      return model ? { llm, model: model.model, chosenBy } : { undecided: `選んだモデル ${llm} が config.yaml にありません。` };
+      .findLast((candidate) => candidate !== undefined) ?? lastChoice(messages);
+    const named = (pick: ModelPick, chosenBy: AnsweredBy["chosenBy"]): AnsweredBy | { undecided: string } => {
+      const resolved = resolve(this.config, pick);
+      return resolved ? { ...resolved, chosenBy } : { undecided: `選んだモデル ${pick.model ?? pick.llm} は、いまの設定では選べません。別のモデルを選んでください。` };
     };
-    if (choice?.by !== "ai") return choice ? named(choice.llm, choice.by) : named(bot.llm, "default");
+    if (choice?.by !== "ai") return choice ? named(choice, choice.by) : named(usual(bot), "default");
 
     const models = await this.models.list();
     const instruction = buildPrompt(messages, claim.messageIds, false);
@@ -245,16 +246,20 @@ export class Worker {
     // 判断を頼む相手は、Bot のいつものモデルから順に当たる。頼めなかったことも、次の相手に材料として渡す。
     const failures = new Map<string, string>();
     const judges = models.toSorted((a, b) => Number(b.name === bot.llm) - Number(a.name === bot.llm));
-    for (const { name, model, availability, limit } of judges) {
+    for (const { name, availability, limit } of judges) {
       if (signal.aborted) break;
       const plugin = this.plugins.get(name);
-      if (!plugin || !availability.ready) continue;
+      // 判断だけなので、軽い段階で聞く。
+      const asked = resolve(this.config, { ...(name === bot.llm ? usual(bot) : { llm: name }), effort: "low" });
+      if (!plugin || !asked || !availability.ready) continue;
+      const { model, effort } = asked;
       if (!(await this.store.reserveRun(today(), name, limit))) continue;
       log.info("どのモデルに答えさせるかを AI に聞きます", { plugin: plugin.name, model });
       const startedAt = Date.now();
       const result = await run(plugin, {
         threadId: claim.threadId,
         model,
+        ...(effort && { effort }),
         systemPrompt: CHOOSER_SYSTEM_PROMPT,
         prompt: chooserPrompt(instruction, recent, models, failures),
         tools: [],
@@ -263,19 +268,20 @@ export class Worker {
         signal,
         onText: () => {},
       });
-      calls.push(callRecord(claim, "choice", plugin.name, model, result, startedAt));
+      calls.push(callRecord(claim, "choice", plugin.name, asked, result, startedAt));
       if (result.kind !== "answer") {
         if (!signal.aborted) log.warn("AI に選ばせられませんでした", { model, reason: reasonOf(result) });
         failures.set(name, reasonOf(result));
         continue;
       }
-      const decision = parseDecision(result.text, models.map((candidate) => candidate.name));
-      if (!decision) {
+      const decision = parseDecision(result.text);
+      const pick = decision?.model === null ? null : decision && pickByKey(this.config, decision.model, decision.effort);
+      if (!decision || typeof pick === "string") {
         log.warn("AI の選んだ結果を読めませんでした", { model });
         continue;
       }
-      if (decision.llm === null) return { undecided: `AI はモデルを決めず、あなたに聞くことにしました。${decision.reason}` };
-      return { llm: decision.llm, model: this.config.models[decision.llm]!.model, chosenBy: "ai", reason: decision.reason };
+      if (pick === null) return { undecided: `AI はモデルを決めず、あなたに聞くことにしました。${decision.reason}` };
+      return { ...resolve(this.config, pick)!, chosenBy: "ai", reason: decision.reason };
     }
     return { undecided: "AI に選ばせようとしましたが、判断できるモデルがありませんでした。" };
   }
@@ -284,7 +290,7 @@ export class Worker {
     claim: Claim, thread: Thread, task: Task, bot: BotConfig, messages: StoredMessage[],
     answeredBy: AnsweredBy, lease: Lease, calls: NewRecord[],
   ): Promise<void> {
-    const { llm, model } = answeredBy;
+    const { llm, model, effort } = answeredBy;
     const plugin = this.plugins.get(llm);
     if (!plugin) return this.end(claim, thread, task, "failed", `モデル ${llm} のプラグインがありません。`, calls);
     const limit = this.config.models[llm]!.maxRunsPerDay;
@@ -292,7 +298,7 @@ export class Worker {
       return this.end(claim, thread, task, "limited", `${llm} の今日の上限（${limit} 回）に達したので、実行しませんでした。`, calls);
     }
     await this.store.writeAs(claim, [{ table: "tasks", id: claim.taskId, data: task }]);
-    log.info("モデルを呼びます", { botId: bot.id, plugin: plugin.name, model, chosenBy: answeredBy.chosenBy });
+    log.info("モデルを呼びます", { botId: bot.id, plugin: plugin.name, model, effort, chosenBy: answeredBy.chosenBy });
 
     const { signal } = lease.abort;
     const text = new TextBatcher((offset, chunk) => this.store.appendDraft(claim, offset, chunk));
@@ -315,10 +321,11 @@ export class Worker {
     const steps = await this.store.listSteps(claim.threadId);
     const interrupted = closeInterrupted(steps, claim.taskId);
     if (interrupted.length > 0) await this.store.writeAs(claim, interrupted);
-    const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, llm, signal, own });
+    const tools = new ToolRun({ store: this.store, claim, bot, toolbox: this.toolbox, pick: { llm, model, ...(effort && { effort }) }, signal, own });
     const request = (from: Thread["resume"]): ModelRequest => ({
       threadId: claim.threadId,
       model,
+      ...(effort && { effort }),
       systemPrompt: systemPromptOf({ bot, tools: this.toolbox.guide(bot, native), schedules: scheduleGuide(), memory: remembered, missing, channel: guide }),
       prompt: (claim.attempt > 1 && steps.some((step) => step.taskId === claim.taskId) ? `${INTERRUPTED}\n\n` : "")
         + buildPrompt(messages, claim.messageIds, from === undefined, steps, claim.noteIds),
@@ -350,7 +357,7 @@ export class Worker {
     await text.flush();
     if (signal.reason === "lost") throw new LostLeaseError("別の Pod がこの会話を引き取りました");
 
-    const extra = [...calls, callRecord(claim, "conversation", plugin.name, model, result, startedAt)];
+    const extra = [...calls, callRecord(claim, "conversation", plugin.name, answeredBy, result, startedAt)];
     // 許可を待って終わる回は、まだ途中なので報告しない。
     const report = context?.role === "work" && tools.waitingFor === null ? { context, reporting, messages } : undefined;
     if (result.kind === "answer") {
@@ -443,8 +450,21 @@ function reasonOf(result: Exclude<ModelResult, { kind: "answer" }>, llm = "こ�
   return `${llm} の利用枠を使い切りました。${until}`;
 }
 
+/**
+ * 予定、見張り、報告のように、だれも選ばずに始まった回は、その会話で前に選んだモデルとエフォートを続ける。
+ * 前に AI が選んでいたら、もう一度は聞かずに、そのとき選んだものを続ける。
+ */
+function lastChoice(messages: StoredMessage[]): ModelChoice | undefined {
+  const choice = messages.findLast(({ data }) => data.choice !== undefined)?.data.choice;
+  if (choice?.by !== "ai") return choice;
+  const answered = messages.findLast(({ data }) => data.answeredBy !== undefined)?.data.answeredBy;
+  if (!answered) return choice;
+  const { llm, model, effort } = answered;
+  return { by: "person", llm, model, ...(effort && { effort }) };
+}
+
 function callRecord(
-  claim: Claim, purpose: LlmCall["purpose"], plugin: string, model: string, result: ModelResult, startedAt: number,
+  claim: Claim, purpose: LlmCall["purpose"], plugin: string, { model, effort }: Resolved, result: ModelResult, startedAt: number,
 ): NewRecord {
   return {
     table: "llm_calls",
@@ -455,6 +475,7 @@ function callRecord(
       purpose,
       plugin,
       model,
+      ...(effort && { effort }),
       usage: "usage" in result ? result.usage : null,
       estimatedCostUsd: "costUsd" in result ? result.costUsd : null,
       durationMs: Date.now() - startedAt,

@@ -1,5 +1,5 @@
 import type { Availability, Tool } from "./ports.ts";
-import type { ApprovalRequest, Channel, Memory, Message, Report, Schedule, TaskStep, User, Watch } from "./records.ts";
+import type { ApprovalRequest, Channel, Effort, Memory, Message, Report, Schedule, TaskStep, User, Watch } from "./records.ts";
 
 /** 画面（web/）と受け渡す形。画面はこれを Redis の写しとして持つ。 */
 
@@ -56,13 +56,24 @@ export type Changes = { channels: ChannelView[]; texts: TextDelta[]; messages: M
 export type ThreadDetail = { thread: ThreadView; messages: MessageView[]; steps: StepView[] };
 
 /** llm は、選ばずに送ったときに答えるモデル。usualFor は、チャンネルを作るとき、初めに選ばれている役割。 */
-export type BotView = { id: string; name: string; llm: string; usualFor: ("lead" | "work")[] };
+/** llm、model、effort は、いつものモデル。 */
+export type BotView = { id: string; name: string; llm: string; model: string; effort: Effort | null; usualFor: ("lead" | "work")[] };
 
 /** モデルを選ぶための材料。人には画面で見せ、AI には文章にして渡す。 */
 export type ModelView = {
   /** config.yaml の models の名前。 */
   name: string;
-  model: string;
+  /** 選べるモデル。先頭が、選ばなかったときのモデル。 */
+  options: {
+    model: string;
+    name: string;
+    note: string | null;
+    efforts: readonly Effort[];
+    /** 選ばなかったときの段階。 */
+    effort: Effort | null;
+    /** この契約では使えないと分かっているときの理由。 */
+    refused: string | null;
+  }[];
   description: string | null;
   tools: readonly Tool[];
   /** 今日呼んだ回数と、その上限。 */

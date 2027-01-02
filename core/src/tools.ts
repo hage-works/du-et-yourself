@@ -4,7 +4,7 @@ import { idFrom, newId } from "./id.ts";
 import { MEMORY_TOOLS, personOf } from "./memory.ts";
 import { SCHEDULE_TOOLS } from "./schedules.ts";
 import type { Approval, PluginTool, Tool, ToolOutput, ToolPlugin, ToolSpec } from "./ports.ts";
-import type { NewRecord, StepState, TaskStep } from "./records.ts";
+import type { ModelPick, NewRecord, StepState, TaskStep } from "./records.ts";
 import { LostLeaseError, type Claim, type RedisStore } from "./redis/store.ts";
 import { ConfigError } from "./settings.ts";
 
@@ -130,7 +130,8 @@ export type ToolRunOptions = {
   bot: BotConfig;
   toolbox: Toolbox;
   /** 許可の後に続きを答えるモデル。 */
-  llm: string;
+  /** 答えているモデル。許可の後の続きも、同じモデルが答える。 */
+  pick: ModelPick;
   signal: AbortSignal;
   /** この会話だけが使える道具。許可は尋ねない。 */
   own?: readonly PluginTool[];
@@ -168,7 +169,7 @@ export class ToolRun {
   }
 
   private async handle(name: string, raw: unknown): Promise<ToolOutput> {
-    const { store, claim, bot, toolbox, llm, signal, own = [] } = this.options;
+    const { store, claim, bot, toolbox, pick, signal, own = [] } = this.options;
     signal.throwIfAborted();
     if (this.closed !== null) {
       if (++this.ignored >= MAX_IGNORED) this.giveUp.abort();
@@ -208,7 +209,7 @@ export class ToolRun {
       { table: "task_steps", id, data: { ...step, state: "waiting" } },
       {
         table: "approvals", id,
-        data: { threadId: claim.threadId, tool: name, llm, summary, input, state: "waiting", requestedAt: now, expiresAt: now + APPROVAL_TTL_MS },
+        data: { threadId: claim.threadId, tool: name, ...pick, summary, input, state: "waiting", requestedAt: now, expiresAt: now + APPROVAL_TTL_MS },
       },
     ]);
     log.info("許可を尋ねました", { tool: name, stepId: id });

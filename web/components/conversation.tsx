@@ -5,17 +5,17 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ModelChoice } from "@du-et-yourself/core/records";
-import type { ChannelView, MessageView, ThreadView } from "@du-et-yourself/core/views";
+import type { ChannelView, MessageView, ModelView, ThreadView } from "@du-et-yourself/core/views";
 import { reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
 import { isAsking, REPORT_LABELS, withThreads } from "../lib/channels.ts";
 import { timeOf } from "../lib/clock.ts";
-import { useModels } from "../lib/models.ts";
+import { effortLabel, usualOf, useModels } from "../lib/models.ts";
 import { channels, drafts, loaded, messages, openThread, outgoing, resend, send, steps, stop, threads, type Outgoing } from "../lib/replica.ts";
 import { timelineOf } from "../lib/steps.ts";
 import { ChannelTools } from "./channel.tsx";
 import { Composer } from "./composer.tsx";
-import { labelOf, ModelPicker } from "./model-picker.tsx";
+import { ModelPicker, nameOf as nameOfChoice } from "./model-picker.tsx";
 import { Markdown } from "./markdown.tsx";
 import { Approval, Steps } from "./steps.tsx";
 import { STATE_LABELS, ThreadState } from "./thread-state.tsx";
@@ -90,18 +90,18 @@ export function Thread({ threadId, channel }: { threadId: string; channel?: Chan
   const botId = thread?.botId ?? channel?.leadBotId ?? (start && "botId" in start ? start.botId : undefined);
   const botName = botId ? nameOf(botId) : "";
   // 選び直すまでは、前の指示と同じ選び方を続ける。
-  const llm = bots.find((bot) => bot.id === botId)?.llm;
+  const bot = bots.find(({ id }) => id === botId);
   const choice = picked
-    ?? asPerson(recorded.findLast((message) => message.role === "user" && message.choice !== undefined)?.choice)
+    ?? asPerson(recorded.findLast((message) => message.choice !== undefined)?.choice)
     ?? sending.at(-1)?.choice
-    ?? (llm === undefined ? null : { by: "person" as const, llm });
+    ?? (bot ? usualOf(bot) : null);
   const unanswered = thread?.state === "idle" && sending.length === 0 ? unansweredText(recorded) : null;
   const ask = (text: string) => {
     if (choice) send({ id: safeRandomUUID(), threadId, start: null, text, choice });
   };
   const startThread = (text: string) => {
-    const llm = bots.find((bot) => bot.id === channel?.workBotId)?.llm;
-    if (channel && llm) send({ id: safeRandomUUID(), threadId: safeRandomUUID(), start: { channelId: channel.id }, text, choice: picked ?? { by: "person", llm } });
+    const worker = bots.find(({ id }) => id === channel?.workBotId);
+    if (channel && worker) send({ id: safeRandomUUID(), threadId: safeRandomUUID(), start: { channelId: channel.id }, text, choice: picked ?? usualOf(worker) });
   };
   const work = channel ? siblings.filter(({ role }) => role === "work") : [];
   const asked = waitingSteps.flatMap((step) => {
@@ -135,7 +135,7 @@ export function Thread({ threadId, channel }: { threadId: string; channel?: Chan
             if (entry.type === "thread") return <StartedThread key={`thread:${entry.thread.id}`} thread={entry.thread} />;
             const row = unconfirmed.get(entry.message.id);
             if (row) return <OutgoingMessage key={row.id} row={row} />;
-            return <Message key={entry.message.id} message={entry.message} botName={botName} />;
+            return <Message key={entry.message.id} message={entry.message} botName={botName} models={models} />;
           })}
           {sending.filter((row) => !arrived.has(row.id)).map((row) => <OutgoingMessage key={row.id} row={row} />)}
           {draft && (
@@ -154,7 +154,7 @@ export function Thread({ threadId, channel }: { threadId: string; channel?: Chan
         )}
         {unanswered !== null && choice && (
           <div className="stop">
-            <button type="button" onClick={() => ask(unanswered)}>同じ指示を{labelOf(choice)}に送る</button>
+            <button type="button" onClick={() => ask(unanswered)}>同じ指示を{nameOfChoice(models, choice)}に送る</button>
           </div>
         )}
         <Composer
@@ -208,7 +208,7 @@ function unansweredText(recorded: MessageView[]): string | null {
 }
 
 /** 司令役や予定が選んだモデルも、選び直すまでは続けて使う。 */
-const asPerson = (choice: ModelChoice | undefined): ModelChoice | undefined => (choice?.by === "lead" || choice?.by === "schedule" ? { by: "person", llm: choice.llm } : choice);
+const asPerson = (choice: ModelChoice | undefined): ModelChoice | undefined => (choice === undefined || choice.by === "ai" ? choice : { ...choice, by: "person" });
 
 /** チャンネルで起きたスレッド。 */
 function StartedThread({ thread }: { thread: ThreadView }) {
@@ -220,7 +220,7 @@ function StartedThread({ thread }: { thread: ThreadView }) {
   );
 }
 
-function Message({ message, botName }: { message: MessageView; botName: string }) {
+function Message({ message, botName, models }: { message: MessageView; botName: string; models: ModelView[] }) {
   const { role, text, createdAt, author, answeredBy, report, event, copiedFrom } = message;
   if (report) {
     return (
@@ -246,7 +246,7 @@ function Message({ message, botName }: { message: MessageView; botName: string }
       <span className="meta">
         {role === "bot" && `${botName}・`}
         {role === "lead" && "司令役から・"}
-        {answeredBy && `${answeredBy.llm}${answeredBy.chosenBy === "ai" ? "（AI が選択）" : ""}・`}
+        {answeredBy && `${nameOfChoice(models, { by: "person", ...answeredBy }).trim()}${answeredBy.effort ? `（${effortLabel(answeredBy.effort)}）` : ""}${answeredBy.chosenBy === "ai" ? "（AI が選択）" : ""}・`}
         {author && `${author.name}・`}
         {timeOf(createdAt)}
         {role === "user" && (copiedFrom ? "・頼んだときの言葉" : "・記録済み")}

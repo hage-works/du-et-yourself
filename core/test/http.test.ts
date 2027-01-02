@@ -248,10 +248,13 @@ test("モデルを選ぶ材料を返し、選んだモデルを指示と一緒�
   const store = await connect(t);
   const api = client(store);
   assert.deepEqual((await api("models")).body, [
-    { name: "fake", model: "fake-model", description: null, tools: [], used: 0, limit: 100, availability: { ready: true }, quota: null },
+    { name: "fake", options: [{ model: "fake-model", name: "fake", note: null, efforts: [], effort: null, refused: null }], description: null, tools: [], used: 0, limit: 100, availability: { ready: true }, quota: null },
   ]);
   const input = { threadId: randomUUID(), botId: "bot", id: randomUUID(), text: "A" };
   assert.equal((await api("threads", { ...input, choice: { by: "person", llm: "gpt" } })).status, 400);
+  for (const choice of [{ by: "person", llm: "fake", model: "other" }, { by: "person", llm: "fake", effort: "high" }, { by: "person", llm: "fake", effort: "すごく" }]) {
+    assert.equal((await api("threads", { ...input, choice })).status, 400, JSON.stringify(choice));
+  }
   const { body } = await api("threads", { ...input, choice: { by: "ai" } });
   assert.deepEqual(body.messages[0].choice, { by: "ai" });
 });

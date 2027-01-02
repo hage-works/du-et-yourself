@@ -3,7 +3,12 @@
 models:
   claude:
     plugin: claude-pro
+    # 初めに選ばれているモデル。画面では、同じ契約のほかのモデル（Sonnet、前の版など）も選べる
     model: claude-opus-5-6
+    # 初めに選ばれているエフォート（low・medium・high・xhigh・max）。書かなければ、モデルごとの標準
+    # effort: medium
+    # 画面に並べるモデルを、自分で決めるとき
+    # choices: [claude-opus-5-6, claude-sonnet-5-6]
     # 全 Bot の合計。Claude Pro の利用枠を使い切らないための上限。
     maxRunsPerDay: 50
     # 向き不向き。モデルを選ぶ人と、選ぶのを任された AI に見せる
@@ -22,6 +27,9 @@ bots:
   - id: secretary
     name: 秘書
     llm: claude
+    # この Bot だけ、初めに選ばれているモデルとエフォートを変えるとき
+    # model: claude-sonnet-5-6
+    # effort: low
     # 持たせる道具。web は、Web の検索とページの読み取り。ほかは、下の tools に書いた名前。書かなければ会話だけをする。
     tools: [web]
     systemPrompt: |

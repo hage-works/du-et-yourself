@@ -6,6 +6,7 @@ import type { ScheduleView, WatchView } from "@du-et-yourself/core/views";
 import { api, reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
 import { timeOf } from "../lib/clock.ts";
+import { effortLabel } from "../lib/models.ts";
 import { useSending } from "../lib/sending.ts";
 
 const INTERVAL_MS = 15_000;
@@ -54,14 +55,14 @@ export function SchedulePage() {
 function ScheduleItem({ schedule, onChanged }: { schedule: ScheduleView; onChanged: () => void }) {
   const { nameOf } = useBots();
   const { sending, error, run } = useSending("変えられませんでした");
-  const { id, title, prompt, whenText, state, nextAt, lastAt, lastThreadId, threadId, botId, llm } = schedule;
+  const { id, title, prompt, whenText, state, nextAt, lastAt, lastThreadId, threadId, botId, pick } = schedule;
   const change = (work: Promise<unknown>) => run(work.then(onChanged));
   return (
     <li className={state === "off" ? "paused" : undefined}>
       <p><strong>{title}</strong>・{whenText}</p>
       <p>{prompt}</p>
       <p className="meta">
-        {nextAt === null ? "止めています" : `次は ${timeOf(nextAt)}`}・{nameOf(botId)}{llm !== undefined && `・${llm}`}
+        {nextAt === null ? "止めています" : `次は ${timeOf(nextAt)}`}・{nameOf(botId)}{pick !== undefined && `・${pick.model ?? pick.llm}${pick.effort ? `（${effortLabel(pick.effort)}）` : ""}`}
         ・<Link href={`/chat/${threadId}`} prefetch={false}>頼んだ会話</Link>
         {lastAt !== undefined && lastThreadId !== undefined && <>・<Link href={`/chat/${lastThreadId}`} prefetch={false}>前の回（{timeOf(lastAt)}）</Link></>}
       </p>

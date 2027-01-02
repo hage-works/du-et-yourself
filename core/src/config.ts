@@ -1,5 +1,6 @@
 import { parse } from "yaml";
-import { TOOLS, type Approval, type Tool } from "./ports.ts";
+import { TOOLS, type Approval, type ModelSpec, type Tool } from "./ports.ts";
+import { EFFORTS, type Effort } from "./records.ts";
 import { ConfigError, dict, known, text, type Dict } from "./settings.ts";
 
 export type BotConfig = {
@@ -7,6 +8,9 @@ export type BotConfig = {
   name: string;
   /** 使うモデルのプラグイン。models の名前で指す。 */
   llm: string;
+  /** いつものモデルとエフォート。なければ、models に書いたもの。 */
+  model?: string;
+  effort?: Effort;
   systemPrompt: string;
   /** 持たせる道具のうち、モデルの提供元が備えているもの。 */
   tools: Tool[];
@@ -30,8 +34,15 @@ export type ToolsetConfig = {
 export type ModelConfig = {
   /** プラグインの名前。 */
   plugin: string;
+  /** 選ばなかったときのモデル。 */
   model: string;
-  /** 1 日に呼べる回数。全 Bot の合計。 */
+  /** 選べるモデルを絞るか、プラグインが知らないモデルを足すとき。なければ、プラグインが知っているもの。 */
+  choices?: string[];
+  /** 選ばなかったときのエフォート。なければ、モデルごとの初めの段階。 */
+  effort?: Effort;
+  /** 選べるモデル。fillOptions が埋める。 */
+  options?: readonly ModelSpec[];
+  /** 1 日に呼べる回数。全 Bot と、choices の全部のモデルの合計。 */
   maxRunsPerDay: number;
   /** 向き不向き。モデルを選ぶ人と AI に見せる。 */
   description?: string;
@@ -83,10 +94,12 @@ export function parseConfig(source: string): Config {
   const models: Record<string, ModelConfig> = {};
   for (const [name, raw] of Object.entries(dict(root.models, "models"))) {
     const path = `models.${name}`;
-    const { plugin, model, maxRunsPerDay, description, ...settings } = dict(raw, path);
+    const { plugin, model, choices, effort, maxRunsPerDay, description, ...settings } = dict(raw, path);
     models[name] = {
       plugin: text(plugin, `${path}.plugin`),
       model: text(model, `${path}.model`),
+      ...(choices !== undefined && { choices: parseChoices(choices, `${path}.choices`) }),
+      ...parseEffort(effort, `${path}.effort`),
       maxRunsPerDay: positive(maxRunsPerDay, `${path}.maxRunsPerDay`),
       ...(description !== undefined && { description: text(description, `${path}.description`) }),
       settings,
@@ -107,13 +120,15 @@ export function parseConfig(source: string): Config {
   const bots = root.bots.map((raw, index): BotConfig => {
     const path = `bots[${index}]`;
     const bot = dict(raw, path);
-    known(bot, ["id", "name", "llm", "systemPrompt", "tools", "maxSteps", "area"], path);
+    known(bot, ["id", "name", "llm", "model", "effort", "systemPrompt", "tools", "maxSteps", "area"], path);
     const llm = text(bot.llm, `${path}.llm`);
     if (!Object.hasOwn(models, llm)) throw new ConfigError(`${path}.llm の ${llm} が models にありません`);
     return {
       id: text(bot.id, `${path}.id`),
       name: text(bot.name, `${path}.name`),
       llm,
+      ...(bot.model !== undefined && { model: text(bot.model, `${path}.model`) }),
+      ...parseEffort(bot.effort, `${path}.effort`),
       systemPrompt: text(bot.systemPrompt, `${path}.systemPrompt`),
       ...parseTools(bot.tools, Object.keys(tools), `${path}.tools`),
       maxSteps: bot.maxSteps === undefined ? DEFAULT_MAX_STEPS : positive(bot.maxSteps, `${path}.maxSteps`),
@@ -144,6 +159,18 @@ function parseTools(raw: unknown, toolsets: string[], path: string): Pick<BotCon
   const unknown = raw.find((name) => !names.includes(name));
   if (unknown !== undefined) throw new ConfigError(`${path} の ${String(unknown)} は使えません。使えるのは ${names.join("、")} です`);
   return { tools: TOOLS.filter((name) => raw.includes(name)), toolsets: toolsets.filter((name) => raw.includes(name)) };
+}
+
+function parseChoices(raw: unknown, path: string): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new ConfigError(`${path} に、モデルの名前を並べてください`);
+  return raw.map((id, index) => text(id, `${path}[${index}]`));
+}
+
+function parseEffort(raw: unknown, path: string): { effort?: Effort } {
+  if (raw === undefined) return {};
+  const effort = EFFORTS.find((level) => level === raw);
+  if (effort === undefined) throw new ConfigError(`${path} には ${EFFORTS.join("、")} のどれかを書いてください`);
+  return { effort };
 }
 
 function parseApproval(raw: unknown, path: string): ToolsetConfig["approval"] {

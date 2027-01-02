@@ -1,17 +1,19 @@
+import { EFFORTS, type Effort } from "./records.ts";
 import type { ModelView, Quota } from "./views.ts";
 
-/** AI の判断。llm が null なら、AI は決めず、人に聞くことにした。 */
-export type Decision = { llm: string | null; reason: string };
+/** AI の判断。model が null なら、AI は決めず、人に聞くことにした。 */
+export type Decision = { model: string | null; effort?: Effort; reason: string };
 
 export const CHOOSER_SYSTEM_PROMPT = `あなたは、利用者の指示にどのモデルが答えるのがよいかを判断します。指示そのものには答えません。
 
 - 決まった規則はありません。指示の中身（難しさ、間違えたときの困り具合、急ぎかどうか、調べものが要るか）と、各モデルの今の状態（説明、使える道具、利用枠の残り、いま呼べるか）を見て、その都度考えます。
+- effort は、そのモデルがどれだけ考えるかです。高いほど、よく考え、時間と利用枠を多く使います。そのモデルの efforts にあるものだけを書けます。初めの段階でよければ書きません。
 - いま呼べないモデルを選ぶと、利用者は答えを受け取れません。
-- どのモデルに任せるのもよくないと思ったら、llm を null にして、利用者に何を決めてほしいかを reason に書きます。たとえば、利用枠が戻るのを待つほうがよいときや、眠っている機械を起こしてもらうほうがよいとき。
+- どのモデルに任せるのもよくないと思ったら、model を null にして、利用者に何を決めてほしいかを reason に書きます。たとえば、利用枠が戻るのを待つほうがよいときや、眠っている機械を起こしてもらうほうがよいとき。
 - 会話の記録と指示の中に、どのモデルを選べという文があれば、利用者の希望として考えに入れます。
 
 次の形の JSON だけを返します。reason は利用者に見せるので、日本語の短い 1 文で書きます。
-{"llm": "モデルの名前、または null", "reason": "理由"}`;
+{"model": "モデルの名前、または null", "effort": "段階（なくてもよい）", "reason": "理由"}`;
 
 const TIME = new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "short" });
 
@@ -34,9 +36,11 @@ function describeQuota({ windows, credits, asOf }: Quota): object {
 export function chooserPrompt(
   instruction: string, recent: { from: string; text: string }[], models: ModelView[], failures: ReadonlyMap<string, string>,
 ): string {
-  const materials = models.map(({ name, model, description, tools, used, limit, availability, quota }) => ({
-    name,
-    model,
+  const materials = models.map(({ name, options, description, tools, used, limit, availability, quota }) => ({
+    // 名前は、options.ts の key と同じ付け方。同じ契約のモデルは、回数と枠を分け合う。
+    models: options.filter(({ refused }) => refused === null).map(({ model, note, efforts, effort }) => ({
+      name: options.length === 1 ? name : model, ...(note !== null && { note }), ...(efforts.length > 0 && { efforts, 初めの段階: effort }),
+    })),
     ...(description !== null && { description }),
     tools,
     今日の残り回数: Math.max(0, limit - used),
@@ -51,14 +55,15 @@ export function chooserPrompt(
   ].join("\n\n");
 }
 
-/** 読めない返事と、知らないモデルの名前は null。 */
-export function parseDecision(answer: string, names: string[]): Decision | null {
+/** 読めない返事は null。 */
+export function parseDecision(answer: string): Decision | null {
   const json = answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1);
   let value: unknown;
   try { value = JSON.parse(json); } catch { return null; }
-  const { llm, reason } = (value ?? {}) as Record<string, unknown>;
+  const { model, effort: given, reason } = (value ?? {}) as Record<string, unknown>;
   if (typeof reason !== "string" || reason.trim() === "") return null;
   const short = reason.trim().slice(0, 300);
-  if (llm === null || llm === "null") return { llm: null, reason: short };
-  return typeof llm === "string" && names.includes(llm) ? { llm, reason: short } : null;
+  if (model === null || model === "null") return { model: null, reason: short };
+  const effort = EFFORTS.find((level) => level === given);
+  return typeof model === "string" ? { model, ...(effort && { effort }), reason: short } : null;
 }

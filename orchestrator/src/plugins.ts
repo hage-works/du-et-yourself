@@ -2,6 +2,7 @@ import type { Config } from "@du-et-yourself/core/config";
 import type {
   AuthPlugin, AuthPluginFactory, BackingStore, BackingStoreFactory, ModelPlugin, ModelPluginFactory, PluginContext, ToolPlugin, ToolPluginFactory,
 } from "@du-et-yourself/core/ports";
+import { fillOptions } from "@du-et-yourself/core/options";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import agentSandbox from "@du-et-yourself/plugin-agent-sandbox";
 import claudePro from "@du-et-yourself/plugin-claude-pro";
@@ -31,6 +32,7 @@ export function createModels(config: Config, context: PluginContext): Map<string
   const models = new Map(
     Object.entries(config.models).map(([name, { plugin, settings }]) => [name, find(MODELS, plugin, `models.${name}.plugin`).create(settings, context)]),
   );
+  fillOptions(config, models);
   for (const bot of config.bots) {
     const plugin = models.get(bot.llm);
     const missing = bot.tools.find((tool) => !plugin?.tools.includes(tool));
