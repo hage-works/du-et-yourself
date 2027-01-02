@@ -4,7 +4,7 @@ import { safeRandomUUID } from "@tanstack/react-db";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useBots } from "../lib/bots.ts";
-import { useModels } from "../lib/models.ts";
+import { usualOf, useModels } from "../lib/models.ts";
 import { send } from "../lib/replica.ts";
 import { Composer } from "./composer.tsx";
 import { ModelPicker } from "./model-picker.tsx";
@@ -17,8 +17,8 @@ export function NewThread() {
   const models = useModels();
   const [picked, setPicked] = useState<ModelChoice | null>(null);
   const botId = chosen ?? bots[0]?.id;
-  const llm = bots.find((bot) => bot.id === botId)?.llm;
-  const choice = picked ?? (llm === undefined ? null : { by: "person" as const, llm });
+  const bot = bots.find(({ id }) => id === botId);
+  const choice = picked ?? (bot ? usualOf(bot) : null);
   return (
     <section className="new-thread">
       <h1 id="new">新しい会話</h1>

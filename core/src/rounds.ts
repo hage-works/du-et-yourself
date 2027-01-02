@@ -104,7 +104,7 @@ export class Rounds {
     const threadId = once ? schedule.threadId : idFrom(`${id}:${dueAt}:thread`);
     const event: Message = {
       threadId, role: "event", text: schedule.prompt, createdAt: now + 1, event: about,
-      ...(schedule.llm !== undefined && { choice: { by: "schedule", llm: schedule.llm } }),
+      ...(schedule.pick && { choice: { by: "schedule", ...schedule.pick } }),
     };
     const result = await this.store.submit(threadId, messageId, [
       ...(once ? [] : await this.newThread(schedule, origin, threadId, `${id}:${dueAt}:said`, dueAt, now)),

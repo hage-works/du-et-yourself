@@ -1,8 +1,9 @@
 import { enum as choice, boolean, int, object, string } from "zod";
 import { mayRead, type BotConfig, type Config } from "./config.ts";
 import { newId } from "./id.ts";
+import { pickInput, readPick } from "./options.ts";
 import { defineTool, type PluginTool, type ToolOutput } from "./ports.ts";
-import type { Channel, Message, NewRecord, Report, ReportKind, Thread, User } from "./records.ts";
+import type { Channel, Message, ModelPick, NewRecord, Report, ReportKind, Thread, User } from "./records.ts";
 import type { Claim, RedisStore } from "./redis/store.ts";
 import { stopThread } from "./stop.ts";
 
@@ -86,7 +87,6 @@ function reportTool(reporting: Reporting): PluginTool {
 }
 
 function leadTools({ store, claim, config, bot, context: { id: channelId, channel }, messages }: ChannelRun): PluginTool[] {
-  const models = Object.keys(config.models);
   const earlier = int().min(0).max(10).optional().describe("今回の発言だけでは分からないとき、その前の利用者の発言をいくつ渡すか。書かなければ 0");
   const note = string().max(2_000).optional().describe("スレッドに伝えること。利用者の発言の書き写しは要らない");
   const thread = string().min(4).describe("いまのスレッドの一覧にある ID");
@@ -97,7 +97,7 @@ function leadTools({ store, claim, config, bot, context: { id: channelId, channe
   };
 
   /** 利用者の言葉は、サーバーが写す。モデルに書き直させると、意味が変わり、同じ文をもう一度出力する分も使う。 */
-  const handOver = (threadId: string, count: number, text: string | undefined, llm?: string): NewRecord[] => {
+  const handOver = (threadId: string, count: number, text: string | undefined, pick?: ModelPick): NewRecord[] => {
     const said = messages.filter(({ data }) => data.role === "user");
     const now = said.filter(({ id }) => claim.messageIds.includes(id));
     const before = said.filter(({ id }) => !claim.messageIds.includes(id)).slice(count === 0 ? said.length : -count);
@@ -108,7 +108,7 @@ function leadTools({ store, claim, config, bot, context: { id: channelId, channe
     const notes: Message[] = text === undefined && copies.length > 0 ? [] : [{ threadId, role: "lead", text: text ?? "続けてください。", createdAt: at }];
     return [...copies, ...notes].map((data, index): NewRecord => ({
       table: "messages", id: newId(at), deliver: "inbox",
-      data: { ...data, createdAt: at + index, ...(llm !== undefined && { choice: { by: "lead", llm } }) },
+      data: { ...data, createdAt: at + index, ...(pick && { choice: { by: "lead", ...pick } }) },
     }));
   };
 
@@ -119,11 +119,13 @@ function leadTools({ store, claim, config, bot, context: { id: channelId, channe
       input: object({
         title: string().min(1).max(200).describe("何の作業かが分かる短い名前"),
         note, earlier,
-        model: models.length > 1 ? choice(models as [string, ...string[]]).optional().describe("答えるモデル。書かなければ、作業する Bot のいつものモデル") : choice(models as [string, ...string[]]).optional(),
+        ...pickInput(config, "作業する Bot のいつものモデル"),
         callMe: boolean().optional().describe("終わった後に、あなたが続きの作業をするときだけ true。結果を利用者に伝えるためには要らない"),
       }),
       approval: "run",
-      async run({ title, note, earlier = 0, model, callMe = false }) {
+      async run({ title, note, earlier = 0, callMe = false, ...rest }) {
+        const pick = readPick(config, rest);
+        if (typeof pick === "string") return refused(pick);
         const open = (await store.channelThreads(channelId, 200)).filter(({ state }) => state !== "idle").length;
         if (!mayRead(config, config.bots.find(({ id }) => id === channel.workBotId) ?? bot, bot.id)) return refused("スレッドで作業する Bot は別の区画なので、この会話の言葉を渡せません。");
         if (open >= MAX_OPEN) return refused(`進んでいるか待っているスレッドが ${open} 個あるので、これ以上は起こせません。`);
@@ -133,7 +135,7 @@ function leadTools({ store, claim, config, bot, context: { id: channelId, channe
           botId: channel.workBotId, title: title.trim().slice(0, 60), createdAt: now, updatedAt: now, channelId, role: "work",
           ...(callMe && { callLead: true }), ...(channel.createdBy && { createdBy: channel.createdBy }),
         };
-        await store.writeAs(claim, [{ table: "threads", id: threadId, data }, ...handOver(threadId, earlier, note, model)]);
+        await store.writeAs(claim, [{ table: "threads", id: threadId, data }, ...handOver(threadId, earlier, note, pick)]);
         return { ok: true, text: `スレッド「${data.title}」を起こしました（ID: ${shortId(threadId)}）。` };
       },
     }),

@@ -41,11 +41,18 @@ export type Report = { kind: ReportKind; summary: string; at: number };
 
 export type ModelResume = { plugin: string; sessionId: string; costUsd: number };
 
-/** どのモデルに答えさせるか。人か司令役が指すか、予定に書いてあるか、AI に選ばせる。 */
-export type ModelChoice = { by: "person" | "lead" | "schedule"; llm: string } | { by: "ai" };
+/** モデルがどれだけ考えるか。高いほど、よく考え、時間と枠を多く使う。段階と、対応しているモデルは、プラグインが知っている。 */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
 
-/** 答えたモデルと、それを選んだのがだれか。default は、選ばずに送られた指示を Bot の llm で答えたとき。 */
-export type AnsweredBy = { llm: string; model: string; chosenBy: "person" | "lead" | "schedule" | "ai" | "default"; reason?: string };
+/** llm は設定の models の名前。model がなければそのいつものモデル、effort がなければそのモデルの初めの段階。 */
+export type ModelPick = { llm: string; model?: string; effort?: Effort };
+
+/** どのモデルに答えさせるか。人か司令役が指すか、予定に書いてあるか、AI に選ばせる。 */
+export type ModelChoice = ({ by: "person" | "lead" | "schedule" } & ModelPick) | { by: "ai" };
+
+/** 答えたモデルと、それを選んだのがだれか。default は、だれも選んでいない会話で、Bot のいつものモデルが答えたとき。 */
+export type AnsweredBy = { llm: string; model: string; effort?: Effort; chosenBy: "person" | "lead" | "schedule" | "ai" | "default"; reason?: string };
 
 export type Message = {
   threadId: string;
@@ -56,7 +63,7 @@ export type Message = {
   author?: User;
   createdAt: number;
   taskId?: string;
-  /** 指示に付く。なければ、Bot の llm が答える。 */
+  /** 指示に付く。なければ、その会話で前に選んだもの、それもなければ Bot のいつものモデルが答える。 */
   choice?: ModelChoice;
   /** decision に付く。どの道具への返事か。 */
   stepId?: string;
@@ -110,6 +117,8 @@ export type ApprovalRequest = {
   tool: string;
   /** 許可の後に続きを答えるモデル。 */
   llm: string;
+  model?: string;
+  effort?: Effort;
   summary: string;
   /** モデルが渡した値（JSON）の全文。 */
   input: string;
@@ -168,9 +177,9 @@ export type Schedule = {
   /** 頼んだ会話と、そのときの利用者の発言。 */
   threadId: string;
   messageId: string;
-  /** 始める Bot と、答えるモデル。モデルがなければ、Bot のいつものモデル。 */
+  /** 始める Bot と、答えるモデル。モデルがなければ、選ばずに送った指示と同じ。 */
   botId: string;
-  llm?: string;
+  pick?: ModelPick;
   /** off は、利用者が止めている。ended は、終わったか、消した。 */
   state: "on" | "off" | "ended";
   /** 次に始める時刻。on でなければ null。 */
@@ -208,6 +217,7 @@ export type LlmCall = {
   purpose: "conversation" | "choice";
   plugin: string;
   model: string;
+  effort?: Effort;
   /** モデルが使用量を返さなかったときは null。0 と区別する。 */
   usage: Usage | null;
   /** API の価格に換算した推定額。Claude Pro では請求額ではない。 */

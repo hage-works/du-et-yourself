@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { newId } from "../src/id.ts";
 import { chooserPrompt, parseDecision } from "../src/choice.ts";
+import type { Config } from "../src/config.ts";
+import { fillOptions, pickByKey } from "../src/options.ts";
+import { today } from "../src/time.ts";
 import type { ModelPlugin, ModelRequest } from "../src/ports.ts";
 import { buildPrompt, Worker, type WorkerOptions } from "../src/worker.ts";
 import { LostLeaseError, type RedisStore } from "../src/redis/store.ts";
@@ -288,7 +291,7 @@ test("任されたら AI がモデルを選び、理由を残す。枠が切れ�
   const prompts: string[] = [];
   const called = await startTwo(t, store, async () => ({ kind: "limited" }), async ({ prompt }) => {
     prompts.push(prompt);
-    return answer(prompts.length === 1 ? '```json\n{"llm":"home","reason":"軽い相談だから"}\n```' : "家の答え");
+    return answer(prompts.length === 1 ? '```json\n{"model":"home","reason":"軽い相談だから"}\n```' : "家の答え");
   });
   const thread = await say(store, "A", newId(), newId(), { by: "ai" });
   await until("終了", idle(store, thread));
@@ -303,7 +306,7 @@ test("AI は決めずに人に聞ける。眠っているモデルには判断�
   let prompt = "";
   const called = await startTwo(t, store, async (request) => {
     prompt = request.prompt;
-    return answer('{"llm":null,"reason":"枠が戻るまで待てますか"}');
+    return answer('{"model":null,"reason":"枠が戻るまで待てますか"}');
   }, async () => answer("x"), async () => ({ ready: false, reason: "眠っています" }));
   const thread = await say(store, "A", newId(), newId(), { by: "ai" });
   await until("終了", idle(store, thread));
@@ -313,7 +316,7 @@ test("AI は決めずに人に聞ける。眠っているモデルには判断�
 });
 
 test("枠の残りを、AI が読める形で材料に入れる", () => {
-  const view = { name: "a", model: "m", description: null, tools: [], used: 0, limit: 1, availability: { ready: true as const } };
+  const view = { name: "a", options: [{ model: "m", name: "m", note: null, efforts: [], effort: null, refused: null }], description: null, tools: [], used: 0, limit: 1, availability: { ready: true as const } };
   const prompt = chooserPrompt("A", [], [{
     ...view, quota: { windows: [{ label: "週", usedPercent: 62, resetsAt: Date.now() + 1e6 }, { label: "5 時間", usedPercent: 90, resetsAt: 1 }], credits: null, asOf: 1 },
   }], new Map());
@@ -322,7 +325,60 @@ test("枠の残りを、AI が読める形で材料に入れる", () => {
 });
 
 test("読めない返事と、知らないモデルの名前は、AI の判断として扱わない", () => {
-  assert.equal(parseDecision("home がよい", ["home"]), null);
-  assert.equal(parseDecision('{"llm":"gpt","reason":"x"}', ["home"]), null);
-  assert.equal(parseDecision('{"llm":"home"}', ["home"]), null);
+  assert.equal(parseDecision("home がよい"), null);
+  assert.equal(parseDecision('{"model":"home"}'), null);
+  assert.deepEqual(parseDecision('{"model":"home","effort":"すごく","reason":"x"}'), { model: "home", reason: "x" });
+  assert.match(String(pickByKey(two, "gpt")), /ありません/);
+});
+
+const EFFORTS = ["low", "medium", "high"] as const;
+/** 1 つの契約で 2 つのモデルを選べる設定と、それを使う Worker。 */
+async function startMany(t: TestContext, store: RedisStore, reply: (request: ModelRequest) => string = () => "はい") {
+  const many: Config = { ...structuredClone(two), bots: [{ ...two.bots[0]!, effort: "low" }] };
+  fillOptions(many, new Map([["fake", { models: [{ id: "fake-model", name: "新しい版", efforts: EFFORTS, effort: "medium" }, { id: "older", name: "前の版", efforts: EFFORTS, effort: "medium" }] }]]));
+  const asked: string[] = [];
+  const run: ModelPlugin["run"] = async (request) => { asked.push(`${request.model} ${request.effort}`); return answer(reply(request)); };
+  const worker = new Worker(store, many, new Map([["fake", { name: "fake", tools: ["web"], run }], ["home", { name: "home", tools: [], run }]]), { pollMs: 20 });
+  await worker.start();
+  cleanup(t, () => worker.drain());
+  const done = (thread: string, count: number) => until(`${count} 回目`, async () => (await texts(store, thread, "bot")).length === count && await idle(store, thread)());
+  return { asked, done };
+}
+
+test("同じ契約の別のモデルとエフォートを選べて、上限は合わせて数える。選ばずに始まった回は、前に選んだものを続ける", async (t) => {
+  const store = await connect(t);
+  const { asked, done } = await startMany(t, store);
+  const thread = await say(store, "A");
+  await done(thread, 1);
+  await say(store, "B", thread, newId(), { by: "person", llm: "fake", model: "older", effort: "high" });
+  await done(thread, 2);
+  const id = newId();
+  await store.submit(thread, id, [{ table: "messages", id, data: { threadId: thread, role: "event", text: "CI が失敗しました", createdAt: Date.now(), event: { kind: "watch", id, title: "PR" } } }]);
+  await done(thread, 3);
+  await say(store, "C", thread, newId(), { by: "person", llm: "home", effort: "high" });
+  await done(thread, 4);
+  assert.deepEqual(asked, ["fake-model low", "older high", "older high", "home-model undefined"]);
+  assert.equal(await store.runsOn(today(), "fake"), 3);
+  const answers = (await store.listMessages(thread)).flatMap(({ data }) => data.answeredBy ?? []);
+  assert.deepEqual(answers[1], { llm: "fake", model: "older", effort: "high", chosenBy: "person" });
+});
+
+test("任せると、AI がモデルの版とエフォートも決め、続きの回は聞き直さない", async (t) => {
+  const store = await connect(t);
+  const { asked, done } = await startMany(t, store, ({ systemPrompt }) => (/どのモデルが答えるのがよいか/.test(systemPrompt) ? '{"model":"older","effort":"high","reason":"難しいから"}' : "はい"));
+  const thread = await say(store, "A", newId(), newId(), { by: "ai" });
+  await done(thread, 1);
+  const id = newId();
+  await store.submit(thread, id, [{ table: "messages", id, data: { threadId: thread, role: "event", text: "時刻です", createdAt: Date.now(), event: { kind: "schedule", id, title: "朝" } } }]);
+  await done(thread, 2);
+  assert.deepEqual(asked, ["fake-model low", "older high", "older high"]);
+});
+
+test("設定から外したモデルを選んでいたら、別のモデルに替えずに伝える", async (t) => {
+  const store = await connect(t);
+  const { asked } = await startMany(t, store);
+  const thread = await say(store, "A", newId(), newId(), { by: "person", llm: "fake", model: "retired" });
+  await until("終了", idle(store, thread));
+  assert.deepEqual(asked, []);
+  assert.match((await texts(store, thread, "notice"))[0]!, /retired は、いまの設定では選べません/);
 });

@@ -1,10 +1,11 @@
 import { getLogger } from "@logtape/logtape";
 import { mayRead, type Config } from "../config.ts";
 import type { AuthPlugin, ModelPlugin } from "../ports.ts";
+import { resolve, usual } from "../options.ts";
 import { readQuotas } from "../quotas.ts";
 import { ID_PATTERN, newId } from "../id.ts";
 import { forgotten, looksSecret, MAX_MEMORY_TEXT, MAX_MEMORY_TOPIC, personOf, tooLong } from "../memory.ts";
-import type { ApprovalRequest, Channel, Memory, Message, ModelChoice, NewRecord, Schedule, TaskStep, Thread, User, Watch } from "../records.ts";
+import { EFFORTS, type ApprovalRequest, type Channel, type Memory, type Message, type ModelChoice, type NewRecord, type Schedule, type TaskStep, type Thread, type User, type Watch } from "../records.ts";
 import type { ModelCatalog } from "../models.ts";
 import { today } from "../time.ts";
 import type { BotView, ChannelView, MemoryView, ScheduleView, Status, ThreadDetail, ThreadView, WatchView } from "../views.ts";
@@ -159,9 +160,10 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
   }
 
   function bots(): BotView[] {
-    return config.bots.map(({ id, name, llm }) => (
-      { id, name, llm, usualFor: (["lead", "work"] as const).filter((role) => config.channels[role] === id) }
-    ));
+    return config.bots.map((bot) => {
+      const { llm, model, effort } = resolve(config, usual(bot))!;
+      return { id: bot.id, name: bot.name, llm, model, effort: effort ?? null, usualFor: (["lead", "work"] as const).filter((role) => config.channels[role] === bot.id) };
+    });
   }
 
   async function status(user: User | null): Promise<Status> {
@@ -360,7 +362,7 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     const decided: ApprovalRequest = { ...approval, state: approved ? "approved" : "rejected", decidedAt: now, ...(user && { decidedBy: user }) };
     const rejected: TaskStep = { ...step, state: "rejected", finishedAt: now };
     const message: Message = {
-      threadId, role: "decision", text, createdAt: now, stepId: id, choice: { by: "person", llm: approval.llm }, ...(user && { author: user }),
+      threadId, role: "decision", text, createdAt: now, stepId: id, choice: { by: "person", llm: approval.llm, ...(approval.model && { model: approval.model }), ...(approval.effort && { effort: approval.effort }) }, ...(user && { author: user }),
     };
     const result = await store.submit(threadId, messageId, [
       { table: "approvals", id, data: decided },
@@ -375,10 +377,15 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
 
   function modelChoice(value: unknown): ModelChoice | undefined {
     if (value === undefined) return undefined;
-    const { by, llm } = (value ?? {}) as Record<string, unknown>;
+    const { by, llm, model, effort: given } = (value ?? {}) as Record<string, unknown>;
     if (by === "ai") return { by };
-    if (by === "person" && typeof llm === "string" && Object.hasOwn(config.models, llm)) return { by, llm };
-    throw new HttpError(400, "選んだモデルが見つかりません");
+    if (by !== "person" || typeof llm !== "string" || (model !== undefined && typeof model !== "string")) throw new HttpError(400, "選んだモデルが見つかりません");
+    const effort = EFFORTS.find((level) => level === given);
+    if (given !== undefined && effort === undefined) throw new HttpError(400, "effort を読めません");
+    const resolved = resolve(config, { llm, ...(model !== undefined && { model }), ...(effort && { effort }) });
+    if (!resolved) throw new HttpError(400, "選んだモデルが見つかりません");
+    if (effort && resolved.effort !== effort) throw new HttpError(400, `${resolved.model} は、エフォートの ${effort} に対応していません`);
+    return { by, ...resolved };
   }
 
   async function submit(

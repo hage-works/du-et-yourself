@@ -9,6 +9,7 @@ import type { Usage } from "@du-et-yourself/core/records";
 import type { Quota } from "@du-et-yourself/core/views";
 import { functionOptions } from "./functions.ts";
 import { Input } from "./input.ts";
+import { MODELS, refuse, refusedModels } from "./models.ts";
 import { quotaFrom, toMillis } from "./quota.ts";
 import { WEB_INSTRUCTIONS, webOptions } from "./web.ts";
 
@@ -29,6 +30,8 @@ export function claudePro({ oauthToken, sessions, shared, start = query }: Claud
   return {
     name: "claude-pro",
     tools: ["web"],
+    models: MODELS,
+    refused: () => refusedModels(shared),
     async run(request) {
       const home = await mkdtemp(join(tmpdir(), "dey-claude-"));
       // セッションは作業フォルダーの名前で引かれるので、どの Pod でも同じ場所にする。
@@ -43,7 +46,12 @@ export function claudePro({ oauthToken, sessions, shared, start = query }: Claud
         const messages = start({
           prompt: request.functions.length > 0 ? input : request.prompt, options: optionsFor(request, oauthToken, sessions, home, cwd, abort, input.say),
         });
-        return await collect(messages, request, (quota) => saveQuota(shared, quota), () => input.close());
+        const result = await collect(messages, request, (quota) => saveQuota(shared, quota), () => input.close());
+        if (result.kind === "refused") {
+          await refuse(shared, request.model);
+          return { kind: "unavailable", reason: `いまの契約では、${request.model} を使えません。別のモデルを選んでください。` };
+        }
+        return result;
       } finally {
         input.close();
         request.signal.removeEventListener("abort", onAbort);
@@ -75,6 +83,7 @@ function optionsFor(
   const functions = request.functions.length > 0 ? functionOptions(request, say) : null;
   return {
     model: request.model,
+    ...(request.effort && { effort: request.effort }),
     systemPrompt: web ? `${request.systemPrompt}\n\n${WEB_INSTRUCTIONS}` : request.systemPrompt,
     // 設定ファイルと、そこに書かれた MCP は無効にする。ツールは、config.yaml で Bot に持たせたものだけを渡す。
     tools: [],
@@ -96,6 +105,8 @@ function optionsFor(
       HOME: home,
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
       CLAUDE_CODE_OAUTH_TOKEN: oauthToken,
+      // 使えないモデルを選んだときに、黙って別のモデルが答えないようにする。
+      CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1",
       CLAUDE_AGENT_SDK_CLIENT_APP: "du-et-yourself/0.0.0",
     },
   };
@@ -104,8 +115,9 @@ function optionsFor(
 async function collect(
   messages: AsyncIterable<SDKMessage>, request: ModelRequest, onQuota: (quota: Quota) => Promise<void>,
   onResult: () => void,
-): Promise<ModelResult> {
+): Promise<ModelResult | { kind: "refused" }> {
   let limited: { resetsAt?: number } | undefined;
+  let refused = false;
   let mirrorFailed = false;
   let wrote = false;
   let result: Extract<SDKMessage, { type: "result" }> | undefined;
@@ -121,6 +133,8 @@ async function collect(
           wrote = true;
           request.onText(event.delta.text);
         }
+      } else if (message.type === "assistant" && message.error === "model_not_found") {
+        refused = true;
       } else if (message.type === "rate_limit_event") {
         const { status, resetsAt } = message.rate_limit_info;
         if (status === "rejected") limited = resetsAt === undefined ? {} : { resetsAt: toMillis(resetsAt) };
@@ -137,6 +151,7 @@ async function collect(
   } catch (error) {
     // 1 回きりの query() は、失敗の result を返した後に例外も投げる。
     if (!result) {
+      if (refused) return { kind: "refused" };
       if (limited) return { kind: "limited", ...limited };
       throw error;
     }
@@ -155,6 +170,7 @@ async function collect(
       costUsd,
     };
   }
+  if (refused) return { kind: "refused" };
   if (limited) return { kind: "limited", ...limited };
   const reason = result.subtype === "success" ? result.result : result.errors.join("\n") || result.subtype;
   return { kind: "failed", reason, usage, costUsd };

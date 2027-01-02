@@ -1,6 +1,7 @@
 import type { RedisStore } from "./redis/store.ts";
 import type { Config } from "./config.ts";
 import type { Availability, ModelPlugin, Tool } from "./ports.ts";
+import { optionsOf, resolve } from "./options.ts";
 import { today } from "./time.ts";
 import type { ModelView } from "./views.ts";
 
@@ -26,17 +27,21 @@ export class ModelCatalog {
   async list(): Promise<ModelView[]> {
     const day = today();
     return Promise.all(Object.entries(this.config.models).map(async ([name, model]): Promise<ModelView> => {
-      const [used, availability, quota] = await Promise.all([
+      const plugin = this.plugins.get(name);
+      const [used, availability, quota, refused] = await Promise.all([
         this.store.runsOn(day, name),
         this.check(name),
         // 読めなくても、ほかの材料は見せる。読めなかったことのログは readQuotas が残す。
-        this.plugins.get(name)?.quota?.().catch(() => null) ?? null,
+        plugin?.quota?.().catch(() => null) ?? null,
+        plugin?.refused?.().catch(() => ({} as Record<string, string>)) ?? ({} as Record<string, string>),
       ]);
       return {
         name,
-        model: model.model,
+        options: optionsOf(this.config).filter(({ llm }) => llm === name).map(({ id, name: label, note, efforts }) => ({
+          model: id, name: label, note: note ?? null, efforts, effort: resolve(this.config, { llm: name, model: id })?.effort ?? null, refused: refused[id] ?? null,
+        })),
         description: model.description ?? null,
-        tools: [...new Set([...(this.plugins.get(name)?.tools ?? []), ...this.standIns])],
+        tools: [...new Set([...(plugin?.tools ?? []), ...this.standIns])],
         used,
         limit: model.maxRunsPerDay,
         availability,

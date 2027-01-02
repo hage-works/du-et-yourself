@@ -1,6 +1,7 @@
 import { array, enum as choice, int, object, string } from "zod";
 import { mayRead, type BotConfig, type Config } from "./config.ts";
 import { newId } from "./id.ts";
+import { pickInput, readPick } from "./options.ts";
 import { findQuote, QUOTE_TOO_SHORT, type MemoryContext } from "./memory.ts";
 import { defineTool, type PluginTool, type ToolOutput } from "./ports.ts";
 import type { Message, NewRecord, Schedule } from "./records.ts";
@@ -42,7 +43,6 @@ export function scheduleTools({ store, claim, config, bot, context, messages }: 
   if (messages.some(({ id, data }) => data.role === "event" && claim.messageIds.includes(id))) return [];
   const owner = context.person;
   const quote = string().max(500).describe("利用者の発言のうち、根拠になる部分をそのまま写す。言い換えない");
-  const models = Object.keys(config.models) as [string, ...string[]];
 
   const visible = async () => (await store.listSchedules(owner)).filter(({ data }) => mayRead(config, bot, data.botId));
   const find = async (given: string): Promise<StoredSchedule | string> => {
@@ -69,7 +69,7 @@ export function scheduleTools({ store, claim, config, bot, context, messages }: 
         days: array(choice([...DAYS])).optional().describe("weekly のときの曜日"),
         dayOfMonth: int().min(1).max(31).optional().describe("monthly のときの日。31 は、月の終わりの日"),
         everyMinutes: int().min(MIN_INTERVAL).max(10_080).optional().describe("interval のとき、何分ごとか"),
-        ...(models.length > 1 && { model: choice(models).optional().describe("答えるモデル。利用者が指したときだけ書く") }),
+        ...pickInput(config, "いつものモデル。利用者が指したときだけ書く"),
         quote,
         replaces: string().min(4).optional().describe("前の予定を作り直すとき、その ID"),
       }),
@@ -85,11 +85,12 @@ export function scheduleTools({ store, claim, config, bot, context, messages }: 
         const nextAt = nextAfter(when, now);
         if (nextAt === null) return refused("その時刻は、もう来ません。");
         if (old === null && (await store.listSchedules(owner)).length >= MAX_SCHEDULES) return refused(`予定は ${MAX_SCHEDULES} 件までです。要らないものを消してから作ってください。`);
-        const { model } = rest as { model?: string };
+        const pick = readPick(config, rest);
+        if (typeof pick === "string") return refused(pick);
         const id = newId(now);
         const data: Schedule = {
           title: title.trim(), prompt: prompt.trim(), when, owner, threadId: claim.threadId, messageId: said, botId: bot.id,
-          ...(model !== undefined && { llm: model }), state: "on", nextAt, createdAt: now, updatedAt: now,
+          ...(pick && { pick }), state: "on", nextAt, createdAt: now, updatedAt: now,
         };
         await store.writeAs(claim, [...(old ? [cancelled(old, now)] : []), { table: "schedules", id, data }]);
         return { ok: true, text: `予定を作りました（${id.slice(-6)}）: ${describeWhen(when)}。次は ${describeTime(nextAt)}。` };
