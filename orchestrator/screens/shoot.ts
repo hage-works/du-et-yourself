@@ -41,6 +41,7 @@ await new Promise<void>((resolve) => server.listen(port, resolve));
 const SIZES = { pc: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } };
 const PAGES: { name: string; path: string; ready: string; then?: string }[] = [
   { name: "home", path: "/", ready: ".threads a" },
+  { name: "home-new", path: "/#new", ready: ".threads a" },
   { name: "channel", path: paths.channel, ready: ".approval.waiting" },
   { name: "channel-top", path: paths.channel, ready: ".approval.waiting", then: "document.querySelector('.scroller').scrollTop = 0" },
   { name: "channel-tools", path: paths.channel, ready: ".approval.waiting", then: "document.querySelectorAll('.channel-tools > details').forEach((d) => { d.open = true })" },

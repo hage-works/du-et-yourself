@@ -18,7 +18,7 @@ export function Steps({ steps }: { steps: StepView[] }) {
       <details>
         <summary>
           {last.state === "running"
-            ? <><strong>{last.tool}</strong> <code>{headlineOf(last)}</code></>
+            ? <span className="step-line"><strong>{last.tool}</strong><code>{headlineOf(last)}</code></span>
             : <>道具を {steps.length} 回使いました{failed > 0 && `（うち失敗 ${failed} 回）`}</>}
         </summary>
         <ol>{steps.map((step) => <Step key={step.id} step={step} />)}</ol>
@@ -33,8 +33,10 @@ function Step({ step }: { step: StepView }) {
     <li>
       <details onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary>
-          <strong>{step.tool}</strong> <code>{headlineOf(step)}</code>
-          <span className={`state ${step.state}`}>{labelOfState(step.state)}</span>
+          <span className="step-line">
+            <strong>{step.tool}</strong><code>{headlineOf(step)}</code>
+            <span className={`state ${step.state}`}>{labelOfState(step.state)}</span>
+          </span>
         </summary>
         {open && <StepBody step={step} />}
       </details>
@@ -64,6 +66,9 @@ function useOutput({ id, state, output }: StepView): string | undefined {
   return full ?? output;
 }
 
+/** 許可を求めるときに見せる、道具の入力の名前。ここにないものは、そのまま見せる。 */
+const FIELD_LABELS: Record<string, string> = { repository: "リポジトリ", head: "ブランチ", base: "取り込む先", title: "題", body: "本文" };
+
 /** 利用者の許可が要る道具。何をするかの全文を見せてから、許すか断るかを選ばせる。from は、別の会話で尋ねているときの、その会話。 */
 export function Approval({ step, from }: { step: StepView; from?: ThreadView }) {
   const approval = step.approval!;
@@ -87,7 +92,7 @@ export function Approval({ step, from }: { step: StepView; from?: ThreadView }) 
         <summary>中身</summary>
         <dl>
           {fieldsOf(approval.input).map(([name, value]) => (
-            <div key={name}><dt>{name}</dt><dd>{value}</dd></div>
+            <div key={name}><dt>{FIELD_LABELS[name] ?? name}</dt><dd>{value}</dd></div>
           ))}
         </dl>
       </details>

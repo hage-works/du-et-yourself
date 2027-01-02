@@ -50,16 +50,15 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--line); }
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 16px; }
 .brand { font-weight: 650; }
-.lists { flex: 1; overflow-y: auto; padding: 0 8px 12px; display: grid; align-content: start; gap: 14px; }
+.lists { flex: 1; overflow-y: auto; padding: 0 8px 12px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; }
 .lists h2 { display: flex; justify-content: space-between; align-items: baseline; padding: 0 10px 2px; color: var(--quiet); font-size: 13px; font-weight: 600; }
 .lists h2 a { font-weight: 400; }
 .threads a { display: block; padding: 8px 10px; border-radius: 6px; color: inherit; text-decoration: none; }
 .threads a:hover { background: color-mix(in srgb, var(--raised) 60%, transparent); }
 .threads a[aria-current] { background: var(--raised); }
 .thread-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads .meta { display: flex; gap: 8px; white-space: nowrap; }
 .threads .meta:empty { display: none; }
-.threads .meta > * { margin-left: 8px; }
-.threads .meta > :first-child { margin-left: 0; }
 .busy, .asking { color: var(--accent); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .empty { padding: 8px 10px; }
 .status { padding: 12px 18px; border-top: 1px solid var(--line); font-size: 13px; }
@@ -102,13 +101,16 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .message.decision { color: var(--quiet); font-size: 13px; }
 .steps, .approval { min-width: 0; }
 /* 開閉する行は、指で押せる高さにする。 */
-summary { padding: 5px 0; }
-.steps summary { cursor: pointer; color: var(--quiet); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+summary { padding: 5px 0; cursor: pointer; }
+.steps summary { color: var(--quiet); font-size: 13px; }
+/* 長いコマンドは途中で切り、終わったか失敗したかは必ず見せる。 */
+.step-line { display: inline-flex; gap: 8px; max-width: calc(100% - 20px); vertical-align: bottom; white-space: nowrap; }
+.step-line code { overflow: hidden; text-overflow: ellipsis; }
+.step-line .state { flex: none; }
 .steps summary strong { font-weight: 600; }
 .steps summary code { font: 0.95em ui-monospace, Menlo, monospace; }
-.steps ol { margin: 6px 0 0 6px; padding-left: 12px; border-left: 1px solid var(--line); display: grid; gap: 4px; }
+.steps ol { margin: 6px 0 0 6px; padding-left: 12px; border-left: 1px solid var(--line); display: grid; }
 .steps ol li { min-width: 0; }
-.steps .state { margin-left: 8px; }
 .steps .state.failed, .steps .state.unknown { color: var(--alert); }
 .step-body { display: grid; gap: 6px; margin: 6px 0; }
 .step-body pre { margin: 0; padding: 8px 12px; max-height: 320px; overflow: auto; border-radius: 6px; background: var(--panel); font: 12px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -116,7 +118,7 @@ summary { padding: 5px 0; }
 .approval.waiting { border-color: var(--accent); }
 .approval-title { color: var(--quiet); font-size: 13px; }
 .approval.waiting .approval-title { color: var(--accent); font-weight: 600; }
-.approval summary { cursor: pointer; color: var(--quiet); font-size: 13px; }
+.approval summary { color: var(--quiet); font-size: 13px; }
 .approval dl { display: grid; gap: 6px; margin-top: 6px; max-height: 40dvh; overflow: auto; font-size: 13px; }
 .approval dt { color: var(--quiet); }
 .approval dd { white-space: pre-wrap; }
@@ -127,8 +129,9 @@ summary { padding: 5px 0; }
 .message.report.question, .message.report.blocked { border-left-color: var(--alert); }
 .report-title { font-size: 13px; font-weight: 600; }
 .message.lead .text { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
-.channel-tools { display: grid; gap: 4px; padding: 8px 24px; border-bottom: 1px solid var(--line); font-size: 13px; max-height: 60dvh; overflow-y: auto; }
-.channel-tools summary { cursor: pointer; color: var(--quiet); }
+.channel-tools { display: flex; flex-wrap: wrap; gap: 0 28px; padding: 4px 24px; border-bottom: 1px solid var(--line); font-size: 13px; max-height: 60dvh; overflow-y: auto; }
+.channel-tools > details[open] { flex: 1 0 100%; }
+.channel-tools summary { color: var(--quiet); }
 .channel-tools ul { padding: 4px 0 4px 16px; display: grid; gap: 4px; }
 .channel-tools details details { padding-left: 16px; }
 .channel-form { display: grid; gap: 14px; max-width: 560px; }
@@ -172,8 +175,19 @@ summary { padding: 5px 0; }
   .app { grid-template-columns: minmax(0, 1fr); }
   .app[data-page="chat"] .sidebar { display: none; }
   .app[data-page="chat"] .back { display: inline; }
-  .app[data-page="home"] { grid-template-rows: minmax(0, 1fr) auto; }
-  .app[data-page="home"] main { order: 2; border-top: 1px solid var(--line); }
+  /* 最初の画面は、一覧、新しい会話、枠の残りの順に、ページごと上下に動かす。 */
+  .app[data-page="home"] { display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
+  .app[data-page="home"] .sidebar { display: contents; }
+  .app[data-page="home"] .sidebar-head, .app[data-page="home"] .lists { background: var(--panel); }
+  .app[data-page="home"] .lists { flex: none; overflow: visible; }
+  .app[data-page="home"] main { flex: 1 0 auto; border-top: 1px solid var(--line); }
+  .app[data-page="home"] .status, .app[data-page="home"] .account { order: 1; background: var(--panel); }
+  .app[data-page="home"] .account { padding-top: 12px; }
+  .new-thread .back { justify-self: start; }
+  .conversation header .meta { display: none; }
+  .composer:has(button + button) { flex-wrap: wrap; justify-content: flex-end; }
+  .composer:has(button + button) textarea { flex-basis: 100%; }
+  .models > .meta { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .app[data-page="chat"] .quota-strip { display: flex; flex-wrap: wrap; gap: 0 16px; padding: 4px 16px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; }
   .sidebar { border-right: 0; }
   .new-thread { padding: 16px; gap: 12px; }

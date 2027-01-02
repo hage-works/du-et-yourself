@@ -37,6 +37,10 @@ export function faults(): string[] {
     });
 
     if (box.right > innerWidth + 1 && above.slice(1).every((parent) => getComputedStyle(parent).overflowX === "visible")) tell("横にはみ出しています");
+    // 中だけが動く枠の外にあっても、横に動かして読むもの（コード、表）のほかは、読めないのと同じ。
+    const frame = above.slice(1).find((parent) => getComputedStyle(parent).overflowX !== "visible");
+    if (frame && (own !== "" || element.matches("a, button")) && !frame.matches("pre, .table") && getComputedStyle(frame).textOverflow !== "ellipsis"
+      && box.right > frame.getBoundingClientRect().right + 1) tell("枠の右に隠れています");
     if (own !== "") {
       const size = Number.parseFloat(style.fontSize);
       if (size < 11) tell(`文字が小さすぎます（${size} px）`);

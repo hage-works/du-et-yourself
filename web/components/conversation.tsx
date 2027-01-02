@@ -266,17 +266,20 @@ function OutgoingMessage({ row }: { row: Outgoing }) {
 /** 一番下を見ている間だけ、新しい内容に合わせて下へ送る。 */
 function Scroller({ contentKey, children }: { contentKey: string; children: ReactNode }) {
   const element = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  const lastTop = useRef(0);
   useLayoutEffect(() => {
     if (atBottom.current) element.current?.scrollTo({ top: element.current.scrollHeight });
   }, [contentKey]);
-  // 下の欄の高さが変わって見える範囲が縮んでも、一番下を見せ続ける。
+  // 下の欄の高さが変わって見える範囲が縮んでも、字の形が届いて中身が伸びても、一番下を見せ続ける。
   useEffect(() => {
     const target = element.current!;
     const observer = new ResizeObserver(() => {
       if (atBottom.current) target.scrollTo({ top: target.scrollHeight });
     });
     observer.observe(target);
+    observer.observe(content.current!);
     return () => observer.disconnect();
   }, []);
   return (
@@ -284,10 +287,13 @@ function Scroller({ contentKey, children }: { contentKey: string; children: Reac
       className="scroller"
       ref={element}
       onScroll={({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => {
-        atBottom.current = scrollHeight - scrollTop - clientHeight < 40;
+        // 下へ送った知らせが届く前に中身が伸びることがあるので、上へ動いたときだけ、読み返していると見なす。
+        if (scrollHeight - scrollTop - clientHeight < 40) atBottom.current = true;
+        else if (scrollTop < lastTop.current) atBottom.current = false;
+        lastTop.current = scrollTop;
       }}
     >
-      {children}
+      <div ref={content}>{children}</div>
     </div>
   );
 }

@@ -36,7 +36,8 @@ export function Composer({ label, disabled = false, onSend, another, children }:
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
-          autoFocus
+          // 狭い画面では、開いただけでキーボードが出て、一覧や答えが隠れてしまう。
+          autoFocus={!matchMedia("(max-width: 720px)").matches}
         />
         {another && <button type="button" disabled={!ready} onClick={() => submit(another.onSend)}>{another.label}</button>}
         <button type="submit" disabled={!ready}>送信</button>

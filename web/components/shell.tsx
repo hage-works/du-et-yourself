@@ -97,7 +97,7 @@ function Sidebar({ pathname, status }: { pathname: string; status: Status | null
           </ul>
         </section>
         <section>
-          <h2>会話 <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>新しい会話</Link></h2>
+          <h2>会話 <Link href="/#new" aria-current={pathname === "/" ? "page" : undefined}>新しい会話</Link></h2>
           <ul className="threads">
             {plain.map((thread) => (
               <Item key={thread.id} href={`/chat/${thread.id}`} pathname={pathname} title={thread.title}>
