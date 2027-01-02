@@ -28,3 +28,5 @@ Everything lives in this repository, managed with pnpm workspaces.
 A plugin may depend on the core, never the other way around. pnpm only lets a package import what its own `package.json` lists, so importing a plugin from the core fails.
 
 Requires Node.js 26 and pnpm. Run `pnpm install` once at the root. `pnpm run check` type-checks, `pnpm run build` exports the web UI to `web/out`, and `pnpm test` runs the tests.
+
+To measure whether a local LLM can use tools correctly, follow the steps in [`orchestrator/README.md`](orchestrator/README.md).
