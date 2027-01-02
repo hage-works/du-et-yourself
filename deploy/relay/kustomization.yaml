@@ -1,0 +1,6 @@
+# 作業環境から外へ出る、ただ 1 つの口。../workspace か ../sandbox と一緒に使う。
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - relay.yaml
+  - network-policy.yaml

@@ -1,0 +1,35 @@
+# config.yaml に書く tools の見本。使う Bot の tools にも、workspace と github を足す。
+channels:
+  # 下の max と同じ数にすると、スレッドは、作業場が空くまで列で待つ
+  parallel: 4
+tools:
+  workspace:
+    plugin: agent-sandbox
+    namespace: du-et-yourself-workspaces
+    # 同時に借りる数。作業場の名前空間の ResourceQuota と同じ数にする
+    max: 4
+    # 作業場の種類。初めのものを、Bot が選ばなかったときに使う。pool は SandboxWarmPool の名前
+    kinds:
+      typescript:
+        pool: typescript
+        description: Node.js と pnpm
+    port: 2222
+    user: REPLACE
+    # 作業場の sshd の公開鍵
+    hostKey: ssh-ed25519 REPLACE
+    workspace: /workspace
+    # コマンドに渡す環境変数。{threadId}、{thread}、{pass} は、会話ごとの値に置き換わる
+    environment:
+      HTTPS_PROXY: http://relay:8081
+      NO_PROXY: relay
+      BRANCH_PREFIX: duet/{thread}/
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: url.http://relay:8081/git/.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/
+      GIT_CONFIG_KEY_1: http.http://relay:8081/.extraHeader
+      GIT_CONFIG_VALUE_1: "x-duet-thread: {threadId} {pass}"
+    guide: |
+      - GitHub のリポジトリは git clone https://github.com/持ち主/名前 で取れる。push できるのは、環境変数 BRANCH_PREFIX の値で始まるブランチだけ。
+  github:
+    plugin: github
+    repositories: [octo/app]

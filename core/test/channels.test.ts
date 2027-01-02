@@ -151,6 +151,21 @@ test("スレッドが席を全部使っていても、司令役は答える", as
   assert.equal((await log()).filter((line) => line === "report:済み").length, 3);
 });
 
+test("全部の Pod で同時に進めるスレッドの数を、設定の数までにする", async (t) => {
+  const store = await connect(t);
+  const { api, channel } = await open(store);
+  for (const text of ["一", "二", "三"]) await api(`channels/${channel.id}/threads`, { threadId: randomUUID(), id: randomUUID(), text });
+  const claim = (max?: number) => store.claim(randomUUID(), 60_000, true, max);
+  assert.equal((await claim(2))?.queue, "work");
+  const second = await claim(2);
+  assert.equal(await claim(2), null);
+  // 利用者に答える会話は、数に入れない。
+  await api(`threads/${channel.leadThreadId}/messages`, { id: randomUUID(), text: "どう？" });
+  assert.equal((await claim(2))?.queue, "front");
+  await store.finish(second!, []);
+  assert.equal((await claim(2))?.queue, "work");
+});
+
 test("司令役は、スレッドに続きを渡し、読み、止められる。ほかのチャンネルのスレッドには触れない", async (t) => {
   const store = await connect(t);
   const { say, log, threads, quiet } = await open(store);

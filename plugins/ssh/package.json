@@ -13,6 +13,9 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./desk": "./src/plugin.ts",
+    "./remote": "./src/remote.ts",
+    "./settings": "./src/settings.ts",
     "./testing": "./test/sshd.ts"
   },
   "dependencies": {

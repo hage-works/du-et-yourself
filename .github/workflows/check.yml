@@ -41,6 +41,17 @@ jobs:
       - name: sshd を用意する
         run: command -v /usr/sbin/sshd || (sudo apt-get update && sudo apt-get install --yes openssh-server)
       - run: pnpm test
+      # 見た目を人が確かめるための画像。中身は作り物だけ（orchestrator/screens/seed.ts）。Chrome は実行機に入っているものを使う。
+      - name: 画面を撮る
+        run: |
+          sudo apt-get install --yes --no-install-recommends fonts-noto-cjk >/dev/null
+          node orchestrator/screens/shoot.ts "$RUNNER_TEMP/screens"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screens
+          path: ${{ runner.temp }}/screens
+          retention-days: 14
 
   secrets:
     runs-on: ubuntu-24.04
@@ -62,10 +73,25 @@ jobs:
           persist-credentials: false
       - name: 配置定義を組み立て、Kubernetes の型に合うか調べる
         run: |
-          for name in example example-workspace; do
-            kubectl kustomize "deploy/$name" > "/tmp/$name.yaml"
-            docker run --rm --volume /tmp:/work:ro ghcr.io/yannh/kubeconform:v0.8.0 -strict -summary -kubernetes-version 1.37.0 "/work/$name.yaml"
+          for name in example example-workspace example-sandbox/orchestrator example-sandbox/workspaces; do
+            kubectl kustomize "deploy/$name" > /tmp/manifests.yaml
+            # agent-sandbox の型は、下の cluster で本物の Kubernetes が確かめる
+            docker run --rm --volume /tmp:/work:ro ghcr.io/yannh/kubeconform:v0.8.0 -strict -summary -kubernetes-version 1.37.0 \
+              -skip SandboxTemplate,SandboxWarmPool /work/manifests.yaml
           done
+
+  # 会話ごとに Pod を借りる作業環境を、使い捨ての Kubernetes に置いて確かめる。
+  cluster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - run: orchestrator/cluster/run.sh
 
   image:
     runs-on: ubuntu-24.04

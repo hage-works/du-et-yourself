@@ -6,17 +6,18 @@ import { after, before, test } from "node:test";
 import type { ToolOutput, ToolPlugin } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import factory from "../src/index.ts";
-import { ssh, type SshOptions } from "../src/plugin.ts";
+import { desk as deskOf } from "../src/plugin.ts";
+import { Remote, type RemoteOptions } from "../src/remote.ts";
 import { keygen, startSshd } from "./sshd.ts";
 
 let folder: string;
-let options: SshOptions;
-let desk: ToolPlugin;
+let options: RemoteOptions;
+let desk: Pick<ToolPlugin, "tools">;
 let stop: () => Promise<void>;
 
 before(async () => {
   ({ folder, options, stop } = await startSshd({ GREETING: "it's $HOME" }));
-  desk = ssh(options);
+  desk = deskOf(new Remote(options), "");
 });
 
 after(() => stop());
@@ -78,8 +79,8 @@ test("ファイルを書き、読み、一部を直す", async () => {
 test("違うサーバーと、眠っている相手にはつながず、理由を返す", async () => {
   keygen(join(folder, "other"));
   const other = (await readFile(join(folder, "other.pub"), "utf8")).trim();
-  await assert.rejects(call("shell", { command: "ls" }, "t1", undefined, ssh({ ...options, hostKey: other })), /作業環境につながりません.*[Hh]ost key/s);
-  await assert.rejects(call("shell", { command: "ls" }, "t1", undefined, ssh({ ...options, port: 1 })), /作業環境につながりません.*refused/s);
+  await assert.rejects(call("shell", { command: "ls" }, "t1", undefined, deskOf(new Remote({ ...options, hostKey: other }), "")), /作業環境につながりません.*[Hh]ost key/s);
+  await assert.rejects(call("shell", { command: "ls" }, "t1", undefined, deskOf(new Remote({ ...options, locate: async () => ({ host: "127.0.0.1", port: 1 }) }), "")), /作業環境につながりません.*refused/s);
 });
 
 test("設定の書き間違いは、始める前に断る", () => {

@@ -5,12 +5,14 @@ import { connect, createServer as createTcp, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { passOf } from "@du-et-yourself/core/pass";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import { parseRelayConfig } from "../src/config.ts";
+import { isPrivate } from "../src/proxy.ts";
 import { createRelay } from "../src/server.ts";
 import { fakeGithub, listen, TOKEN } from "./github.ts";
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, passSecret?: string) {
   const root = await mkdtemp(join(tmpdir(), "dey-relay-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const shell = (script: string) => execFileSync("bash", ["-euc", script], { cwd: root, stdio: ["ignore", "pipe", "pipe"] }).toString();
@@ -22,7 +24,7 @@ async function setup(t: TestContext) {
     for name in app docs hidden; do git push -q ../octo/$name.git main; done`);
   const logs: string[] = [];
   const relay = await listen(t, createRelay(
-    { upstream: await fakeGithub(t, root), token: TOKEN, read: ["octo/docs"], write: ["octo/app"], branchPrefix: "duet/" }, { hosts: [], log: (line) => logs.push(line) },
+    { upstream: await fakeGithub(t, root), token: TOKEN, read: ["octo/docs"], write: ["octo/app"], branchPrefix: "duet/", ...(passSecret && { passSecret }) }, { hosts: [], log: (line) => logs.push(line) },
   ));
   /** 作業環境の中と同じ設定で git を動かす。 */
   const git = (script: string) => new Promise<{ code: number; text: string }>((resolve) => {
@@ -69,6 +71,22 @@ test("main への push、タグ、ブランチの削除、ほかの名前が混�
   assert.equal(shell("git -C octo/app.git for-each-ref"), before);
 });
 
+test("合言葉のもとがあれば、合言葉の会話の名前が付いたブランチにだけ push できる", async (t) => {
+  const { shell, git } = await setup(t, "もと");
+  const [mine, other] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
+  const as = (header: string, target: string) => git(`cd app && git -c http.extraHeader='x-duet-thread: ${header}' push origin HEAD:${target}`);
+  await git("git clone -q https://github.com/octo/app && cd app && echo 1 > a && git add . && git commit -qm 直す");
+  const pass = `${mine} ${passOf("もと", mine)}`;
+  assert.match((await as(pass, "duet/fix")).text, /duet\/00000000000a\/ で始まるブランチだけ/);
+  assert.match((await as(pass, "duet/00000000000b/fix")).text, /duet\/00000000000a\/ で始まるブランチだけ/);
+  for (const wrong of [`${other} ${passOf("もと", mine)}`, `${mine} ${passOf("別", mine)}`, mine, ""]) {
+    assert.match((await as(wrong, "duet/00000000000a/fix")).text, /どの会話からの push か分からない/, wrong);
+  }
+  const pushed = await as(pass, "duet/00000000000a/fix");
+  assert.equal(pushed.code, 0, pushed.text);
+  assert.equal(shell("git -C octo/app.git for-each-ref --format='%(refname:short)'"), "duet/00000000000a/fix\nmain\n");
+});
+
 test("許していないリポジトリと、git 以外の要求は断る", async (t) => {
   const { git, relay } = await setup(t);
   for (const script of ["git clone https://github.com/octo/hidden", "git clone https://github.com/octo/app/../hidden"]) assert.notEqual((await git(script)).code, 0, script);
@@ -93,7 +111,7 @@ test("HTTPS は、許した名前の決めた番号だけに通す", async (t) =
   t.after(() => echo.close());
   const { port } = echo.address() as AddressInfo;
   const git = { upstream: "http://127.0.0.1:1", token: "x", read: [], write: [], branchPrefix: "duet/" };
-  const relay = await listen(t, createRelay(git, { hosts: ["registry.example.com", "*.example.org"], port, resolve: async () => "127.0.0.1" }));
+  const relay = await listen(t, createRelay(git, { hosts: ["registry.example.com", "*.example.org"], port, resolve: async () => [{ address: "::ffff:0.0.0.1", family: 6 }, { address: "127.0.0.1", family: 4 }] }));
   const open = (base: string, target: string) => new Promise<{ status: number; text: string }>((resolve, reject) => {
     const socket = connect(Number(new URL(base).port), "127.0.0.1", () => socket.write(`CONNECT ${target} HTTP/1.1\r\nhost: ${target}\r\n\r\n`));
     let text = "";
@@ -121,4 +139,11 @@ test("設定の書き間違いは、始める前に断る", () => {
   for (const source of ["write: [octo]\nbranchPrefix: duet/", "write: []", "branchPrefix: main", "branchPrefix: duet/\nhosts: ['https://x.com']", "branchPrefix: duet/\ntoken: x"]) {
     assert.throws(() => parseRelayConfig(source), ConfigError, source);
   }
+});
+
+test("家の中とクラスタの中を指すアドレスだけを断る", () => {
+  for (const address of ["10.96.0.1", "127.0.0.1", "169.254.169.254", "172.18.0.2", "192.168.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:10.1.2.3", "::ffff:c0a8:101"]) {
+    assert.equal(isPrivate(address), true, address);
+  }
+  for (const address of ["104.16.1.34", "140.82.112.3", "172.15.0.1", "2606:4700::6810:122", "::ffff:104.16.1.34"]) assert.equal(isPrivate(address), false, address);
 });

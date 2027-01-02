@@ -56,6 +56,7 @@ export class Worker {
   private again = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private unsubscribe: (() => Promise<void>)[] = [];
+  private stopTools = async () => {};
 
   /** plugins は、設定の models の名前から引く。 */
   constructor(
@@ -76,6 +77,7 @@ export class Worker {
       await this.store.subscribe("wake", () => void this.pump()),
       await this.store.subscribe("stop", (threadId) => this.running.get(threadId)?.abort("stop")),
     ];
+    this.stopTools = this.toolbox.start();
     this.timer = setInterval(() => void this.pump(), this.options.pollMs);
     void this.pump();
   }
@@ -86,6 +88,7 @@ export class Worker {
     clearInterval(this.timer);
     await Promise.all(this.unsubscribe.splice(0, 1).map((off) => off()));
     await Promise.all(this.active);
+    await this.stopTools();
     await Promise.all(this.unsubscribe.splice(0).map((off) => off()));
   }
 
@@ -99,7 +102,7 @@ export class Worker {
       do {
         this.again = false;
         while (this.accepting && this.active.size < this.options.concurrency + this.options.reserved) {
-          const claim = await this.store.claim(newId(), this.options.leaseMs, this.working < this.options.concurrency);
+          const claim = await this.store.claim(newId(), this.options.leaseMs, this.working < this.options.concurrency, this.config.channels.parallel);
           if (!claim) break;
           if (claim.queue === "work") this.working++;
           // この中で出るログには、プラグインのものも含めて、どのタスクかが付く。
@@ -334,6 +337,8 @@ export class Worker {
     });
     let result = await run(plugin, request(resume));
     if (result.kind === "forgotten") result = await run(plugin, request(undefined));
+    // 番を持っている間に片付ける。次の回が、片付けの途中に始まらないようにする。
+    const remarks = signal.reason === "lost" ? [] : await this.toolbox.settle(bot, claim.threadId);
     lease.release();
     if (result.kind === "unavailable") this.models.forget(llm);
     await text.flush();
@@ -345,7 +350,7 @@ export class Worker {
     if (result.kind === "answer") {
       const { resume: _previous, ...rest } = thread;
       const next = result.session ? { ...rest, resume: { plugin: plugin.name, ...result.session } } : rest;
-      return this.end(claim, next, task, "done", result.text || waitingText(tools.waitingFor), extra, answeredBy, report);
+      return this.end(claim, next, task, "done", [result.text || waitingText(tools.waitingFor), ...remarks].join("\n\n"), extra, answeredBy, report);
     }
     if (signal.aborted) return this.end(claim, thread, task, "stopped", "停止しました。", extra);
     // 許可を尋ねた後にモデルが止まっても、尋ねた許可は残っている。続きは保存済みの会話から作り直す。

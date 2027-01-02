@@ -105,13 +105,21 @@ return 1
 `;
 
 /**
- * ARGV: prefix, leaseMs, newTaskId, work（チャンネルのスレッドも取るなら 1）
+ * ARGV: prefix, leaseMs, newTaskId, work（チャンネルのスレッドも取るなら 1）, maxWork（同時に進めるスレッドの数の上限。0 なら決めない）
  * 戻り値: threadId, fence, taskId, attempt, stop, queue, 添えるメッセージの数, その ID..., 指示の ID...
  */
 export const CLAIM = `${WRITE_RECORDS}
 local prefix, now = ARGV[1], now_ms()
 local leases = prefix .. 'leases'
 local lane, task, attempt, messages, notes, thread
+local function room_for_work()
+  if ARGV[4] ~= '1' then return false end
+  local count = 0
+  for _, t in ipairs(redis.call('ZRANGE', leases, 0, -1)) do
+    if redis.call('HGET', prefix .. 'lane:' .. t, 'queue') == 'work' then count = count + 1 end
+  end
+  return ARGV[5] == '0' or count < tonumber(ARGV[5])
+end
 for _, expired in ipairs(redis.call('ZRANGEBYSCORE', leases, '-inf', now, 'LIMIT', 0, 100)) do
   if ARGV[4] == '1' or redis.call('HGET', prefix .. 'lane:' .. expired, 'queue') ~= 'work' then thread = expired break end
 end
@@ -122,7 +130,7 @@ if thread then
   messages = cjson.decode(redis.call('HGET', lane, 'messages'))
   notes = cjson.decode(redis.call('HGET', lane, 'notes') or '[]')
 else
-  thread = redis.call('LPOP', prefix .. 'ready') or (ARGV[4] == '1' and redis.call('LPOP', prefix .. 'ready:work'))
+  thread = redis.call('LPOP', prefix .. 'ready') or (room_for_work() and redis.call('LPOP', prefix .. 'ready:work'))
   if not thread then return false end
   lane = prefix .. 'lane:' .. thread
   local inbox = prefix .. 'inbox:' .. thread

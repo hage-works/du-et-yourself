@@ -14,6 +14,7 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `plugins/claude-pro/` | Model plugin: Claude, through the Claude Agent SDK |
 | `plugins/llama-server/` | Model plugin: a local model, through llama.cpp's llama-server |
 | `plugins/ssh/` | Tool plugin: a shell and files on a machine reached over SSH |
+| `plugins/agent-sandbox/` | Tool plugin: the same shell and files, on a Kubernetes Pod borrowed for each conversation |
 | `plugins/github/` | Tool plugin: reads GitHub and opens pull requests |
 | `plugins/sheets/` | Backing store plugin: Google Sheets |
 | `plugins/password/` | Auth plugin: a username and password for each user |

@@ -101,6 +101,8 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .message.notice .text { padding-left: 12px; border-left: 3px solid var(--alert); }
 .message.decision { color: var(--quiet); font-size: 13px; }
 .steps, .approval { min-width: 0; }
+/* 開閉する行は、指で押せる高さにする。 */
+summary { padding: 5px 0; }
 .steps summary { cursor: pointer; color: var(--quiet); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steps summary strong { font-weight: 600; }
 .steps summary code { font: 0.95em ui-monospace, Menlo, monospace; }

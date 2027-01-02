@@ -1,11 +1,6 @@
 import { boolean, int, object, string } from "zod";
-import { defineTool, type ToolPlugin } from "@du-et-yourself/core/ports";
-import { quote, Remote, type RemoteOptions } from "./remote.ts";
-
-export type SshOptions = RemoteOptions & {
-  /** 作業環境について、モデルに伝えること。何が入っているか、どこへつながるかなど。 */
-  guide?: string;
-};
+import { defineTool, type PluginTool } from "@du-et-yourself/core/ports";
+import { quote, type Remote } from "./remote.ts";
 
 const DEFAULT_TIMEOUT_SECONDS = 120;
 const MAX_TIMEOUT_SECONDS = 1_800;
@@ -14,17 +9,17 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const FILE_TIMEOUT_SECONDS = 30;
 const DEFAULT_LINES = 400;
 
+/** 作業環境の道具に共通の使い方。中身がいつまで残るかは、場所の用意の仕方で違うので、呼ぶ側が足す。 */
 const GUIDE = `作業環境（shell、read_file、write_file、edit_file）:
-- Linux の機械の中の、この会話だけの作業フォルダーで動く。中身は次の指示でも残っているが、機械が作り直されると消える。残したい変更は push する。
+- Linux の機械の中の、この会話だけの作業フォルダーで動く。
 - shell は、呼ぶたびに新しい bash で始まる。cd と変数は次に残らないので、「cd リポジトリ && コマンド」のように続けて書く。
 - 入力を待つコマンド（エディターやページャーなど）は使えない。裏で動かしたものは、コマンドが終わると止まる。
 - ファイルの一部を直すときは edit_file を使う。直す前に read_file で今の中身を読む。`;
 
 const path = string().min(1).describe("ファイルの場所。作業フォルダーからの相対パスか、絶対パス");
 
-/** SSH でつなぐ作業環境。中には鍵を置かず、つなぐ先の機械をどう囲うかは、このプラグインの外で決める。 */
-export function ssh({ guide, ...options }: SshOptions): ToolPlugin {
-  const remote = new Remote(options);
+/** SSH でつなぐ作業環境の道具。中には鍵を置かず、つなぐ先の機械をどう囲うかは、ここの外で決める。guide は、作業環境について、モデルに伝えること。 */
+export function desk(remote: Remote, guide: string): { tools: PluginTool[]; guide: string } {
 
   async function readWhole(file: string, threadId: string, signal: AbortSignal): Promise<{ text: string } | { problem: string }> {
     const { code, output, truncated } = await remote.exec({
@@ -43,8 +38,7 @@ export function ssh({ guide, ...options }: SshOptions): ToolPlugin {
   }
 
   return {
-    name: "ssh",
-    guide: guide === undefined ? GUIDE : `${GUIDE}\n${guide.trim()}`,
+    guide: `${GUIDE}\n${guide.trim()}`,
     tools: [
       defineTool({
         name: "shell",

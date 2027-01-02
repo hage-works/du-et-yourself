@@ -1,0 +1,20 @@
+# モデルが書いたコマンドが動く場所。ここには、作業場のほかに何も置かない。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: du-et-yourself-workspaces
+  labels:
+    du-et-yourself/workspaces: "true"
+    pod-security.kubernetes.io/enforce: baseline
+---
+# Orchestrator が数え間違えても、クラスタを使い切らないための上限。pods は config.yaml の max と同じ数にする。
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: workspaces
+spec:
+  hard:
+    pods: "4"
+    requests.cpu: "2"
+    requests.memory: 8Gi
+    limits.memory: 16Gi

@@ -1,0 +1,28 @@
+# 作業場に入れるのは Orchestrator の SSH だけ。出られるのは中継だけで、DNS も引けない。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspaces
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: du-et-yourself
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+      ports:
+        - port: 2222
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: du-et-yourself
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: relay
+      ports:
+        - port: 8081

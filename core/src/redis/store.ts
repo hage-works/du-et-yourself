@@ -209,10 +209,10 @@ export class RedisStore {
     return (await this.script(scripts.CREATE, this.keys.prefix, encode(records))) === 1;
   }
 
-  /** work を false にすると、チャンネルのスレッドは取らない。 */
-  async claim(newTaskId: string, leaseMs: number, work = true): Promise<Claim | null> {
+  /** work を false にすると、チャンネルのスレッドは取らない。maxWork は、全部の Pod で同時に進めるスレッドの数の上限。 */
+  async claim(newTaskId: string, leaseMs: number, work = true, maxWork = 0): Promise<Claim | null> {
     for (;;) {
-      const reply = (await this.script(scripts.CLAIM, this.keys.prefix, leaseMs, newTaskId, work ? 1 : 0)) as (string | number)[] | null;
+      const reply = (await this.script(scripts.CLAIM, this.keys.prefix, leaseMs, newTaskId, work ? 1 : 0, maxWork)) as (string | number)[] | null;
       if (!reply) return null;
       const [threadId, fence, taskId, attempt, stop, queue, notes, ...ids] = reply.map(String);
       // 取る直前に「停止」で空になった会話。次を取る。

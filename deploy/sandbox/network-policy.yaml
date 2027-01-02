@@ -1,0 +1,35 @@
+# 作業場の Pod は、ラベル du-et-yourself/workspaces: "true" の付いた名前空間に置く。
+# Orchestrator から Kubernetes の API への通信は、クラスタごとに IP が違うので、使う側で足す（../example-sandbox/orchestrator）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestrator-to-workspaces
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              du-et-yourself/workspaces: "true"
+      ports:
+        - port: 2222
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspaces-to-relay
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: relay
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              du-et-yourself/workspaces: "true"
+      ports:
+        - port: http

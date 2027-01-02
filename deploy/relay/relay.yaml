@@ -52,6 +52,13 @@ spec:
                 secretKeyRef:
                   name: relay
                   key: GITHUB_TOKEN
+            # 会話ごとに Pod を借りるときだけ要る。あれば、会話の名前が付いたブランチへの push だけを通す。
+            - name: THREAD_PASS_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: relay
+                  key: THREAD_PASS_SECRET
+                  optional: true
           envFrom:
             - configMapRef:
                 name: time-zone

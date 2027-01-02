@@ -1,0 +1,21 @@
+# 会話ごとに Kubernetes から Pod を 1 つ借りる作業環境を、Bot に持たせるときに、Orchestrator の側に足す部品。
+# 借りる Pod のひな形は、別の名前空間に置く（../example-sandbox/workspaces）。
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+components:
+  - ../relay
+resources:
+  - network-policy.yaml
+  - service-account.yaml
+patches:
+  # Orchestrator に、作業場の名前空間で Pod を借りる権限だけを持つトークンを載せる。
+  - target:
+      kind: Deployment
+      name: orchestrator
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: orchestrator
+      - op: replace
+        path: /spec/template/spec/automountServiceAccountToken
+        value: true
