@@ -30,14 +30,14 @@ function FileItem({ file: { id, name, kind, size } }: { file: FileRef }) {
   };
   if (gone) return <li className="file gone"><span className="file-name">{name}</span><span className="meta">もうありません</span></li>;
   return (
-    <li className={`file ${kind}`}>
+    <li className={kind === "image" ? "file shown" : "file"}>
       {kind === "image" ? (
         <a className="picture" href={urlOf(id)} target="_blank" rel="noreferrer">
           <img src={`${urlOf(id)}/view`} alt={name} loading="lazy" onError={() => setGone(true)} />
         </a>
       ) : <a className="file-name" href={urlOf(id)} download={name}>{name}</a>}
       <span className="file-end">
-        <span className="meta">{kind === "image" ? name : sizeText(size)}</span>
+        <span className="meta" title={name}>{kind === "image" ? name : sizeText(size)}</span>
         {asking ? (
           <>
             <button type="button" onClick={remove}>消す</button>

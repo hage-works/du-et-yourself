@@ -71,7 +71,7 @@ export function warningsOf(files: readonly FileRef[], { bot, placesFiles, choice
   return (["image", "pdf", "other"] as const).flatMap((kind) => {
     const names = files.filter((file) => file.kind === kind).map(({ name }) => `「${name}」`).join("");
     if (names === "" || (kind !== "other" && reads.has(kind))) return [];
-    if (kind === "other") return placesFiles ? [] : [`${names}は、${bot} には開けない形です。`];
+    if (kind === "other") return placesFiles ? [] : [`${names}は、「${bot}」には開けない形です。`];
     const what = kind === "image" ? "画像" : "PDF";
     const instead = others.filter((model) => model.reads.includes(kind)).map(({ name }) => name);
     return [`いま選んでいるモデルは${what}を見られないので、${names}は${placesFiles ? "、作業環境の道具で開ける分しか伝わりません" : "伝わりません"}。${instead.length > 0 ? `${instead.join("か ")} を選ぶと見られます。` : ""}`];

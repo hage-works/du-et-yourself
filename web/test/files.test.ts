@@ -29,7 +29,7 @@ test("選んだモデルと Bot が開けないものだけを、送る前に伝
   const warnings = warningsOf(files, home);
   assert.equal(warnings.length, 2);
   assert.match(warnings[0]!, /画像を見られないので、「図\.png」は伝わりません。claude を選ぶと見られます/);
-  assert.match(warnings[1]!, /「資料\.xlsx」は、秘書 には開けない/);
+  assert.match(warnings[1]!, /「資料\.xlsx」は、「秘書」には開けない/);
   assert.deepEqual(warningsOf(files.slice(0, 2), { ...home, choice: { by: "person", llm: "claude" } }), []);
   assert.deepEqual(warningsOf(files.slice(0, 2), { ...home, choice: { by: "ai" } }), []);
   assert.match(warningsOf(files, { ...home, placesFiles: true }).join(), /作業環境の道具で開ける分/);
