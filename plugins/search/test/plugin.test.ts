@@ -21,7 +21,7 @@ function setup({ found = { ok: true, value: [{ title: "題", url: FOUND, content
   const plugin = search({ providers: [{ name: "p", monthly: 100, search: async () => found, ...(other && { read: other }) }], shared, reader });
   const call = (name: string, input: object, { threadId = "t", said = [] as string[] } = {}) => {
     const tool = plugin.tools.find((candidate) => candidate.name === name)!;
-    return tool.run(tool.input.parse(input) as never, { threadId, signal: new AbortController().signal, instructions: async () => said, watch: async () => {}, files: async () => [], share: async () => null });
+    return tool.run(tool.input.parse(input) as never, { threadId, signal: new AbortController().signal, instructions: async () => said, watch: async () => {}, files: async () => [], share: async () => null, look: () => "" });
   };
   return { seen, call };
 }

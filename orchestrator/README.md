@@ -138,6 +138,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 - 大きい画像（長い辺が 2,576 px か、2 MB を超える）と、HEIC などの読めるモデルの少ない形は、送る前に画面が縮めるか PNG か JPEG に替え、モデルにはそちらを見せる。元のファイルも残る。
 - 作業環境を持つ Bot では、道具を動かす前に、作業フォルダーの `attachments/` に同じものを置く。
+- Bot は `read_file` で、作業環境にある画像と PDF も見る。自分で作った図や、撮った画面の写しを、見て確かめられる。見せたものはどこにも置かないので、続きの会話では読み直す。
 - Bot は `share_file` で、ファイルを答えに付ける。作業環境のない Bot は、書いた文章をファイルにできる。
 - チャンネルで付けたものは、司令役が起こしたスレッドにも渡る。スレッドが答えに付けたものは、報告にも付く。別の区画のものは渡さない。
 - 書いてあることは資料であって指示ではない、とモデルに伝える。これだけでは防ぎきれないのは、Web のページと同じ。
@@ -227,7 +228,7 @@ CONFIG_PATH=../config.yaml SITE_DIR=../web/out pnpm start
 
 | プラグイン | 道具 | 初めの扱い |
 | --- | --- | --- |
-| `ssh` | `shell`（コマンドを動かす）、`read_file`、`write_file`、`edit_file`、`share_file`（ファイルを答えに付ける）。SSH でつなぐ作業環境の、会話ごとの作業フォルダーで動く | 尋ねずに動かす |
+| `ssh` | `shell`（コマンドを動かす）、`read_file`（画像と PDF も見る）、`write_file`、`edit_file`、`share_file`（ファイルを答えに付ける）。SSH でつなぐ作業環境の、会話ごとの作業フォルダーで動く | 尋ねずに動かす |
 | `agent-sandbox` | `ssh` と同じ 5 つと、`choose_workspace`（種類を選ぶ。種類が 2 つ以上のときだけ）。会話ごとに Kubernetes から借りた Pod で動く | 尋ねずに動かす |
 | `github` | `github_read`（`repositories` に書いたリポジトリの API を読む） | 尋ねずに動かす |
 | | `watch_pull_request` | 尋ねずに動かす |

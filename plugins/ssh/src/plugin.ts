@@ -11,8 +11,10 @@ const FILE_TIMEOUT_SECONDS = 30;
 const DEFAULT_LINES = 400;
 /** 会話に付いたファイルを置くフォルダー。 */
 const ATTACHMENTS = "attachments";
-/** 答えに付けるために読み出す大きさの上限。付けられる大きさは、受け取った側が決める。 */
-const MAX_SHARED_BYTES = 32 * 1024 * 1024;
+/** read_file が、文字ではないと伝える終了コード。 */
+const NOT_TEXT = 90;
+/** モデルに見せるか、答えに付けるために読み出す大きさの上限。見せられる大きさと付けられる大きさは、受け取った側が決める。 */
+const MAX_FETCHED_BYTES = 32 * 1024 * 1024;
 const TRANSFER_TIMEOUT_SECONDS = 120;
 
 /** 作業環境の道具に共通の使い方。中身がいつまで残るかは、場所の用意の仕方で違うので、呼ぶ側が足す。 */
@@ -21,6 +23,7 @@ const GUIDE = `作業環境（shell、read_file、write_file、edit_file、share
 - shell は、呼ぶたびに新しい bash で始まる。cd と変数は次に残らないので、「cd リポジトリ && コマンド」のように続けて書く。
 - 入力を待つコマンド（エディターやページャーなど）は使えない。裏で動かしたものは、コマンドが終わると止まる。
 - 作ったファイルは、share_file で答えに付けるまで、利用者には届かない。利用者が見るか、保存して使うもの（画像、表、文書など）は、できたら付ける。
+- 画像と PDF は、read_file で見る。作った画像や画面の写しは、見て確かめてから付ける。
 - ファイルの一部を直すときは edit_file を使う。直す前に read_file で今の中身を読む。`;
 
 const path = string().min(1).describe("ファイルの場所。作業フォルダーからの相対パスか、絶対パス");
@@ -73,6 +76,20 @@ export function desk(remote: Remote, guide: string): { tools: PluginTool[]; guid
     return code === 0 ? null : output;
   }
 
+  /** 1 つのファイルの中身を、そのまま受け取る。 */
+  async function fetchFile(path: string, threadId: string, signal: AbortSignal): Promise<{ bytes: Buffer } | { problem: string }> {
+    const file = quote(path);
+    const { code, output } = await remote.exec({
+      threadId, signal, timeoutSeconds: TRANSFER_TIMEOUT_SECONDS, maxBytes: Math.ceil(MAX_FETCHED_BYTES / 3) * 4 + 1024,
+      script: [
+        `[ -f ${file} ] || { echo 'ファイルがありません。フォルダーなら、1 つのファイルにまとめてください。'; exit 1; }`,
+        `[ "$(stat -Lc %s -- ${file})" -le ${MAX_FETCHED_BYTES} ] || { echo '大きすぎて扱えません。'; exit 1; }`,
+        `base64 -w0 -- ${file}`,
+      ].join("\n"),
+    });
+    return code === 0 ? { bytes: Buffer.from(output, "base64") } : { problem: output };
+  }
+
   return {
     guide: `${GUIDE}\n${guide.trim()}`,
     tools: [
@@ -92,14 +109,14 @@ export function desk(remote: Remote, guide: string): { tools: PluginTool[]; guid
       }),
       defineTool({
         name: "read_file",
-        description: "作業環境のファイルを読む。",
+        description: "作業環境のファイルを読む。文字のファイルは行で、画像と PDF は、見られるモデルならそのまま見る。",
         input: object({
           path,
           firstLine: int().min(1).optional().describe("読み始める行。書かなければ 1"),
           lines: int().min(1).max(2_000).optional().describe(`読む行数。書かなければ ${DEFAULT_LINES}`),
         }),
         approval: "run",
-        async run({ path, firstLine = 1, lines = DEFAULT_LINES }, { threadId, signal }) {
+        async run({ path, firstLine = 1, lines = DEFAULT_LINES }, { threadId, signal, look }) {
           const file = quote(path);
           const last = firstLine + lines - 1;
           const { code, output } = await remote.exec({
@@ -107,12 +124,16 @@ export function desk(remote: Remote, guide: string): { tools: PluginTool[]; guid
             script: [
               `if [ -d ${file} ]; then ls -la -- ${file}; exit; fi`,
               `total=$(awk 'END { print NR }' ${file}) || exit 1`,
-              `if [ "$(head -c 8000 ${file} | tr -dc '\\0' | wc -c)" -gt 0 ]; then echo '文字のファイルではありません。'; exit 1; fi`,
+              `if [ "$(head -c 8000 ${file} | tr -dc '\\0' | wc -c)" -gt 0 ] || [ "$(head -c 5 ${file} | tr -d '\\0')" = '%PDF-' ]; then exit ${NOT_TEXT}; fi`,
               `echo "（全 $total 行のうち ${firstLine}〜$(( total < ${last} ? total : ${last} )) 行目）"`,
               `sed -n '${firstLine},${last}p' ${file}`,
             ].join("\n"),
           });
-          return { ok: code === 0, text: output };
+          if (code !== NOT_TEXT) return { ok: code === 0, text: output };
+          const fetched = await fetchFile(path, threadId, signal);
+          if ("problem" in fetched) return { ok: false, text: fetched.problem };
+          const shown = look(basename(path), fetched.bytes);
+          return typeof shown === "string" ? { ok: false, text: shown } : { ok: true, text: `${path} を、この後に見せます。`, files: [shown] };
         },
       }),
       defineTool({
@@ -151,16 +172,8 @@ export function desk(remote: Remote, guide: string): { tools: PluginTool[]; guid
         input: object({ path, name: string().min(1).max(200).optional().describe("利用者に見せる名前。拡張子まで書く。書かなければ、ファイルの名前") }),
         approval: "run",
         async run({ path, name = basename(path) }, { threadId, signal, share }) {
-          const file = quote(path);
-          const { code, output } = await remote.exec({
-            threadId, signal, timeoutSeconds: TRANSFER_TIMEOUT_SECONDS, maxBytes: Math.ceil(MAX_SHARED_BYTES / 3) * 4 + 1024,
-            script: [
-              `[ -f ${file} ] || { echo 'ファイルがありません。フォルダーなら、1 つのファイルにまとめてください。'; exit 1; }`,
-              `[ "$(stat -Lc %s -- ${file})" -le ${MAX_SHARED_BYTES} ] || { echo '大きすぎて付けられません。'; exit 1; }`,
-              `base64 -w0 -- ${file}`,
-            ].join("\n"),
-          });
-          const problem = code === 0 ? await share(name, Buffer.from(output, "base64")) : output;
+          const fetched = await fetchFile(path, threadId, signal);
+          const problem = "problem" in fetched ? fetched.problem : await share(name, fetched.bytes);
           return problem === null ? { ok: true, text: `${name} を答えに付けました。` } : { ok: false, text: problem };
         },
       }),

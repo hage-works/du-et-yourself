@@ -9,7 +9,7 @@ export function contentOf(text: string, files: readonly ModelFile[] = []): strin
   if (images.length === 0) return text;
   return [
     ...images.flatMap(({ id, name }): ContentPart[] => [
-      { type: "text", text: `会話に付いたファイル「${name}」:` }, { type: "image_url", image_url: { url: `${MARK}${id}` } },
+      { type: "text", text: `ファイル「${name}」:` }, { type: "image_url", image_url: { url: `${MARK}${id}` } },
     ]),
     ...(text === "" ? [] : [{ type: "text" as const, text }]),
   ];
@@ -22,7 +22,7 @@ export async function withImages(messages: ChatMessage[], file: PluginContext["f
     return { ...message, content: await Promise.all(message.content.map(async (part): Promise<ContentPart> => {
       if (part.type === "text") return part;
       const found = await file(part.image_url.url.slice(MARK.length));
-      return found ? { type: "image_url", image_url: { url: `data:${found.type};base64,${found.data}` } } : { type: "text", text: "（この画像は、いまは見られません）" };
+      return found ? { type: "image_url", image_url: { url: `data:${found.type};base64,${found.data}` } } : { type: "text", text: "（この画像は、いまは見られません。作業環境のファイルなら、読み直せば見られます）" };
     })) };
   }));
 }

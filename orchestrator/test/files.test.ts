@@ -13,12 +13,16 @@ import { llamaServer } from "@du-et-yourself/plugin-llama-server/plugin";
 import { listen } from "@du-et-yourself/relay/testing";
 import { startHome } from "./home.ts";
 
+/** Bot が作る画像と、付ける画像。 */
+const DRAWN = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR42mNk+M9QDwUMAA4DAYAPXqXNAAAAAElFTkSuQmCC";
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-test("画像と表を付けて頼むと、モデルが画像を見て、作業環境で表を直し、直した表を画面から受け取れる", async (t) => {
+test("画像と表を付けて頼むと、モデルが画像を見て、作業環境で表を直し、作った図も見て確かめ、直した表を画面から受け取れる", async (t) => {
   const home = await startHome(t);
   const turns: (string | [name: string, input: object])[] = [
     ["shell", { command: "sed 's/,1$/,2/' attachments/在庫.csv > 直した在庫.csv && ls attachments" }],
+    ["shell", { command: `echo ${DRAWN} | base64 -d > 図.png` }],
+    ["read_file", { path: "図.png" }],
     ["share_file", { path: "直した在庫.csv" }],
     "直しました。",
   ];
@@ -68,11 +72,14 @@ test("画像と表を付けて頼むと、モデルが画像を見て、作業�
   assert.ok(seen.includes(`data:image/png;base64,${PIXEL}`), "画像がモデルに届いていません");
   assert.match(asked[1].at(-1).content, /^終了コード: 0\n在庫\.csv\n棚\.png$/);
 
+  assert.ok(JSON.stringify(asked[3]).includes(`data:image/png;base64,${DRAWN}`), "作業環境の画像がモデルに届いていません");
+
   const [shared] = answer.files!;
   assert.equal(shared?.name, "直した在庫.csv");
   const got = await call(`files/${shared!.id}`);
   assert.equal(await got.text(), "品名,数\nりんご,2\n");
   assert.match(got.headers.get("content-disposition")!, /^attachment; /);
-  // 会話の記録には、画像の中身を残さない。
-  assert.ok(!(await store.loadSession(`llama-server:${(await store.get("threads", threadId))!.resume!.sessionId}`)).join("").includes(PIXEL));
+  // 会話の記録には、見せた画像の中身を残さない。
+  const kept = (await store.loadSession(`llama-server:${(await store.get("threads", threadId))!.resume!.sessionId}`)).join("");
+  assert.ok(!kept.includes("base64,"));
 });

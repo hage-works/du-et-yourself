@@ -146,18 +146,19 @@ async function runTask(task: EvalTask): Promise<Result> {
     const reporting: Reporting = { report: null };
     // 本番の回（worker.ts）と同じ材料で、同じ並びの指示を作る。
     const memory = memoryContext(thread, messages, claim);
+    const reads = await plugin.reads!();
     const own = [
       ...(context ? channelTools({ store, claim, config: home.config, bot, context, messages, reporting }) : []),
       ...memoryTools({ store, claim, config: home.config, bot, context: memory, messages }),
       ...scheduleTools({ store, claim, config: home.config, bot, context: memory, messages }),
-      ...fileTools({ attachments, reads: await plugin.reads!(), placed: toolbox.placesFiles(bot), sharable: true }),
+      ...fileTools({ attachments, reads, placed: toolbox.placesFiles(bot), sharable: true }),
     ];
     const systemPrompt = systemPromptOf({
       bot, tools: toolbox.guide(bot), schedules: scheduleGuide(), files: fileGuide(toolbox.placesFiles(bot)), memory: memoryGuide(await memoriesFor(store, bot, memory)), channel: context ? await channelGuide(store, context) : null,
     });
 
     const ask = async (prompt: string, resume?: ModelRequest["resume"]) => {
-      const tools = new ToolRun({ store, claim, bot, toolbox, pick: { llm: "home" }, signal, attachments, own });
+      const tools = new ToolRun({ store, claim, bot, toolbox, pick: { llm: "home" }, signal, attachments, reads, own });
       const result = await plugin.run({
         threadId: claim.threadId, model: values.model!, systemPrompt, prompt, tools: [],
         functions: [...own, ...toolbox.specs(bot)],

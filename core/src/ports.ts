@@ -24,7 +24,7 @@ export type ToolSpec = { name: string; description: string; input: ZodObject };
 /** 道具の結果。text はモデルに渡す文章。ok が偽なら、うまくいかなかった。files は、続けてモデルに見せるもの。 */
 export type ToolOutput = { ok: boolean; text: string; files?: readonly ModelFile[] };
 
-/** モデルにそのまま見せるファイル。data は base64。 */
+/** モデルにそのまま見せるファイル。data は base64。id から読み直せないもの（作業環境のファイル）もある。 */
 export type ModelFile = { id: string; name: string; kind: "image" | "pdf"; type: string; data: string };
 
 /** 会話に付いたファイル。name は会話の中で重ならない。中身が消えていれば null。 */
@@ -53,6 +53,8 @@ export type ToolContext = {
   files(): Promise<AttachedFile[]>;
   /** ファイルを、この答えに付ける。付けられなければ、その理由を返す。 */
   share(name: string, bytes: Uint8Array): Promise<string | null>;
+  /** 会話に付いていないファイルを、答えているモデルに見せる形にする。見せられなければ、その理由を返す。 */
+  look(name: string, bytes: Uint8Array): ModelFile | string;
 };
 
 export type WatchRequest = {
