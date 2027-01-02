@@ -51,7 +51,7 @@ const closed = await shell(first, [
   ...[`${REDIS_IP}/6379`, `${API_SERVER}/6443`, "1.1.1.1/443"].map((target) => `timeout 4 bash -c '</dev/tcp/${target}' 2>/dev/null && echo 開いている ${target} || echo 閉じている`),
 ].join("; "));
 assert.equal(closed, "DNS なし\n閉じている\n閉じている\n閉じている");
-assert.equal(await shell(first, `curl -s -o /dev/null -w '%{http_code}' https://registry.npmjs.org/; echo; curl -s -o /dev/null https://example.com || echo 断られた`), "200\n断られた");
+assert.equal(await shell(first, `curl -s -o /dev/null -w '%{http_code}' https://registry.npmjs.org/; echo; curl -s -o /dev/null https://example.com || echo 断られた`), "200\n断られた", await shell(first, "curl -sv https://registry.npmjs.org/ 2>&1 | head -c 1500; cat /etc/hosts; env | grep -i proxy"));
 assert.match(await shell(first, "git ls-remote https://github.com/octo/hidden 2>&1 || true"), /403/);
 step("外へは中継だけを通り、許した先だけに届く。Redis と Kubernetes の API には届かない");
 

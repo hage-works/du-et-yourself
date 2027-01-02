@@ -15,6 +15,7 @@ finish() {
     kubectl get pods,sandboxclaims,sandboxes --all-namespaces --output wide || true
     kubectl get events --namespace du-et-yourself-workspaces || true
     kubectl logs --namespace du-et-yourself --selector app.kubernetes.io/name=orchestrator --tail 40 || true
+    kubectl logs --namespace du-et-yourself --selector app.kubernetes.io/name=relay --tail 40 || true
     kubectl logs --namespace agent-sandbox-system deployment/agent-sandbox-controller --tail 40 || true
   fi
   kind delete cluster --name "${name}" || true

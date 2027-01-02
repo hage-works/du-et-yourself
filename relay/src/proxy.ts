@@ -1,3 +1,4 @@
+import type { LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 import type { IncomingMessage } from "node:http";
 import { BlockList, connect, isIP } from "node:net";
@@ -16,13 +17,13 @@ export type ProxyOptions = {
   /** つないでよい先の名前。* だけを書くと、どの名前へもつなげる。*.example.com は、その下の名前すべて。 */
   hosts: string[];
   /** テストで差し替える。 */
-  resolve?: (host: string) => Promise<string>;
+  resolve?: (host: string) => Promise<LookupAddress[]>;
   port?: number;
   log?: (message: string) => void;
 };
 
 /** HTTPS の行き先を、名前で絞る。中身は読まず、そのまま通す。 */
-export function connectHandler({ hosts, resolve = publicAddress, port = 443, log = () => {} }: ProxyOptions) {
+export function connectHandler({ hosts, resolve = publicAddresses, port = 443, log = () => {} }: ProxyOptions) {
   const exact = new Set(hosts.filter((host) => !host.startsWith("*")));
   const suffixes = hosts.filter((host) => host.startsWith("*.")).map((host) => host.slice(1));
   const anywhere = hosts.includes("*");
@@ -38,13 +39,13 @@ export function connectHandler({ hosts, resolve = publicAddress, port = 443, log
     const host = match?.[1]!.toLowerCase().replace(/\.$/, "");
     if (!host || isIP(host) || Number(match![2]) !== port) return refuse("403 Forbidden", `名前で書いた ${port} 番だけにつなげます。`);
     if (!allowed(host)) return refuse("403 Forbidden", `${host} は、この作業環境からつなげる先に入っていません。`);
-    let address: string;
+    let addresses: LookupAddress[];
     try {
-      address = await resolve(host);
+      addresses = await resolve(host);
     } catch (error) {
       return refuse("502 Bad Gateway", error instanceof Error ? error.message : String(error));
     }
-    const server = connect({ host: address, port });
+    const server = connect({ host, port, autoSelectFamily: true, lookup: (_name, _options, done) => done(null, addresses) });
     server.on("connect", () => {
       client.write("HTTP/1.1 200 Connection established\r\n\r\n");
       if (head.length > 0) server.write(head);
@@ -55,9 +56,9 @@ export function connectHandler({ hosts, resolve = publicAddress, port = 443, log
   };
 }
 
-/** 名前を 1 度だけ調べ、そのアドレスへつなぐ。調べた後で、家の中を指すように変えられても影響しない。 */
-async function publicAddress(host: string): Promise<string> {
-  const { address, family } = await lookup(host);
-  if (PRIVATE.check(address, family === 6 ? "ipv6" : "ipv4")) throw new Error(`${host} は、家の中かクラスタの中を指しています。`);
-  return address;
+/** 名前を 1 度だけ調べ、そのアドレスのどれかへつなぐ（IPv6 で出られない家では、IPv4 に替わる）。調べた後で、家の中を指すように変えられても影響しない。 */
+async function publicAddresses(host: string): Promise<LookupAddress[]> {
+  const addresses = (await lookup(host, { all: true })).filter(({ address, family }) => !PRIVATE.check(address, family === 6 ? "ipv6" : "ipv4"));
+  if (addresses.length === 0) throw new Error(`${host} は、家の中かクラスタの中を指しています。`);
+  return addresses;
 }

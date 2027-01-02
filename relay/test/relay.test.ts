@@ -110,7 +110,7 @@ test("HTTPS は、許した名前の決めた番号だけに通す", async (t) =
   t.after(() => echo.close());
   const { port } = echo.address() as AddressInfo;
   const git = { upstream: "http://127.0.0.1:1", token: "x", read: [], write: [], branchPrefix: "duet/" };
-  const relay = await listen(t, createRelay(git, { hosts: ["registry.example.com", "*.example.org"], port, resolve: async () => "127.0.0.1" }));
+  const relay = await listen(t, createRelay(git, { hosts: ["registry.example.com", "*.example.org"], port, resolve: async () => [{ address: "::ffff:0.0.0.1", family: 6 }, { address: "127.0.0.1", family: 4 }] }));
   const open = (base: string, target: string) => new Promise<{ status: number; text: string }>((resolve, reject) => {
     const socket = connect(Number(new URL(base).port), "127.0.0.1", () => socket.write(`CONNECT ${target} HTTP/1.1\r\nhost: ${target}\r\n\r\n`));
     let text = "";
