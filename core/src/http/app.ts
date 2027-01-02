@@ -97,7 +97,7 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     }
     if (rest.length > 0) throw new HttpError(404, "見つかりません");
     if (id === undefined) {
-      if (resource === "bots" && method === "GET") return json(config.bots.map(({ id, name, llm }): BotView => ({ id, name, llm })));
+      if (resource === "bots" && method === "GET") return json(bots());
       if (resource === "models" && method === "GET") return json(await models.list());
       if (resource === "status" && method === "GET") return json(await status(user));
       if (resource === "changes" && method === "GET") {
@@ -135,6 +135,12 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     if (origin !== null && (!URL.canParse(origin) || new URL(origin).host !== url.host)) {
       throw new HttpError(403, "ほかのサイトからは操作できません");
     }
+  }
+
+  function bots(): BotView[] {
+    return config.bots.map(({ id, name, llm }) => (
+      { id, name, llm, usualFor: (["lead", "work"] as const).filter((role) => config.channels[role] === id) }
+    ));
   }
 
   async function status(user: User | null): Promise<Status> {

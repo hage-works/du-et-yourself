@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
-import type { StepView } from "@du-et-yourself/core/views";
+import type { StepView, ThreadView } from "@du-et-yourself/core/views";
 import { api, reasonOf } from "../lib/api.ts";
 import { decide } from "../lib/replica.ts";
 import { fieldsOf, headlineOf, labelOfState } from "../lib/steps.ts";
@@ -63,8 +64,8 @@ function useOutput({ id, state, output }: StepView): string | undefined {
   return full ?? output;
 }
 
-/** 利用者の許可が要る道具。何をするかの全文を見せてから、許すか断るかを選ばせる。 */
-export function Approval({ step }: { step: StepView }) {
+/** 利用者の許可が要る道具。何をするかの全文を見せてから、許すか断るかを選ばせる。from は、別の会話で尋ねているときの、その会話。 */
+export function Approval({ step, from }: { step: StepView; from?: ThreadView }) {
   const approval = step.approval!;
   const expired = useExpired(approval.expiresAt);
   const [sending, setSending] = useState(false);
@@ -80,6 +81,7 @@ export function Approval({ step }: { step: StepView }) {
   return (
     <li className={`approval ${waiting && !expired ? "waiting" : ""}`}>
       <p className="approval-title">{waiting && !expired ? "許可を待っています" : stateText(step, expired)}</p>
+      {from && <Link href={`/chat/${from.id}`} prefetch={false}>{from.title}</Link>}
       <p>{approval.summary}</p>
       <details open={waiting && !expired}>
         <summary>中身</summary>

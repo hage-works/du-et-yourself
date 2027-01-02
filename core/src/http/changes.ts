@@ -94,7 +94,14 @@ export function changesResponse(
 async function takeSnapshot(store: RedisStore): Promise<Snapshot> {
   const threads = await store.viewThreads(await store.recentThreadIds(MAX_THREADS));
   const active = threads.filter((thread) => thread.state === "running" || thread.state === "stopping");
-  return { channels: await store.listChannels(), threads, drafts: await store.viewDrafts(active.map((thread) => thread.id)) };
+  const now = Date.now();
+  const asking = threads.filter(({ waitingUntil }) => waitingUntil !== null && waitingUntil > now);
+  const [channels, waiting, drafts] = await Promise.all([
+    store.listChannels(),
+    Promise.all(asking.map(({ id }) => store.waitingStep(id))),
+    store.viewDrafts(active.map(({ id }) => id)),
+  ]);
+  return { channels, threads, waiting: waiting.filter((step) => step !== null), drafts };
 }
 
 async function resolveChanges(store: RedisStore, changes: Change[]): Promise<Changes> {

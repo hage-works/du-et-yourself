@@ -5,11 +5,12 @@ import { object, string } from "zod";
 import type { Config } from "../src/config.ts";
 import { restoreIfEmpty, Flusher } from "../src/flusher.ts";
 import { createApp } from "../src/http/app.ts";
+import { changesResponse } from "../src/http/changes.ts";
 import { ModelCatalog } from "../src/models.ts";
 import { defineTool, type ModelRequest, type ModelResult, type ToolPlugin } from "../src/ports.ts";
 import type { RedisStore } from "../src/redis/store.ts";
 import { Toolbox } from "../src/tools.ts";
-import type { ThreadView } from "../src/views.ts";
+import type { BotView, ThreadView } from "../src/views.ts";
 import { Worker, type WorkerOptions } from "../src/worker.ts";
 import { answer, cleanup, config as base, connect, MemoryBackingStore, model, until } from "./helpers.ts";
 
@@ -207,6 +208,12 @@ test("許可を待っている間は報告せず、許可されて終わって�
   await quiet();
   assert.deepEqual(await log(), []);
   const [step] = await store.listSteps((await threads())[0]!.id);
+  // 画面が会話を開かなくても返事ができるように、いまの全体に入れて流す。
+  const reader = (await changesResponse(store, null, AbortSignal.timeout(5_000))).body!.pipeThrough(new TextDecoderStream()).getReader();
+  let heard = "";
+  while (!heard.includes("event: snapshot")) heard += (await reader.read()).value;
+  await reader.cancel();
+  assert.deepEqual(JSON.parse(heard.match(/event: snapshot\nid: .*\ndata: (.*)/)![1]!).waiting, [step]);
   await api(`steps/${step!.id}/decision`, { decision: "approve" });
   await until("報告", async () => (await log()).length === 1);
   assert.deepEqual(await log(), ["report:送り終えた"]);
@@ -253,6 +260,7 @@ test("チャンネルを作り直しても 1 つだけ。名前と決まりを�
   assert.equal((await api(`channels/${input.id}`, { topic: "新しい決まり", leadBotId: "worker" })).body.leadBotId, "lead");
   assert.deepEqual((await store.listChannels()).map(({ name, topic }) => [name, topic]), [["家", "新しい決まり"]]);
   assert.equal((await api(`channels/${randomUUID()}`, { name: "x" })).status, 404);
+  assert.deepEqual((await api("bots")).body.map(({ id, usualFor }: BotView) => [id, usualFor]), [["lead", ["lead"]], ["worker", ["work"]]]);
 });
 
 test("本体から読み戻した後も、スレッドは作業の列に並ぶ", async (t) => {

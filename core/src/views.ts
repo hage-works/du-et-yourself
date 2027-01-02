@@ -36,8 +36,11 @@ export type Draft = { threadId: string; taskId: string; attempt: number; text: s
 /** 途中経過に足す文字。offset は、答えの中で text が始まる位置（文字数）。 */
 export type TextDelta = Draft & { offset: number };
 
-/** 変化の窓口が最初に流す、いまの全体。メッセージは会話ごとに GET /api/threads/:id で取る。 */
-export type Snapshot = { channels: ChannelView[]; threads: ThreadView[]; drafts: Draft[] };
+/**
+ * 変化の窓口が最初に流す、いまの全体。メッセージと使った道具は、会話ごとに GET /api/threads/:id で取る。
+ * 許可を待っている道具だけは、会話を開かなくても返事ができるように、waiting に入れる。
+ */
+export type Snapshot = { channels: ChannelView[]; threads: ThreadView[]; waiting: StepView[]; drafts: Draft[] };
 
 /** 変化の窓口が続けて流す差分。channels、texts、messages、steps、threads の順に当てる。 */
 export type Changes = { channels: ChannelView[]; texts: TextDelta[]; messages: MessageView[]; steps: StepView[]; threads: ThreadView[] };
@@ -45,8 +48,8 @@ export type Changes = { channels: ChannelView[]; texts: TextDelta[]; messages: M
 /** 会話を開いたとき、作ったとき、指示や許可を送ったときに返す。送ったときの messages と steps は、送ったことで変わったものだけ。 */
 export type ThreadDetail = { thread: ThreadView; messages: MessageView[]; steps: StepView[] };
 
-/** llm は、選ばずに送ったときに答えるモデル。 */
-export type BotView = { id: string; name: string; llm: string };
+/** llm は、選ばずに送ったときに答えるモデル。usualFor は、チャンネルを作るとき、初めに選ばれている役割。 */
+export type BotView = { id: string; name: string; llm: string; usualFor: ("lead" | "work")[] };
 
 /** モデルを選ぶための材料。人には画面で見せ、AI には文章にして渡す。 */
 export type ModelView = {
