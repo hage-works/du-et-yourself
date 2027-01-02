@@ -125,7 +125,7 @@ test("別の Pod が書き出しを引き継いでも、行は重複しない", 
 test("記録の月が違っても、渡された 1 つのファイルに書く。人が作ったシートには触らない", async () => {
   const google = new FakeGoogle();
   await plugin(google).append([message("1", "A", 1, Date.UTC(2026, 11, 31)), message("2", "B", 1, Date.UTC(2027, 1, 1))]);
-  assert.deepEqual([...google.tabs.keys()], ["シート1", "channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals", "memories", "schedules", "watches"]);
+  assert.deepEqual([...google.tabs.keys()], ["シート1", "channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals", "memories", "schedules", "watches", "files"]);
   assert.deepEqual(google.tabs.get("シート1")?.rows, []);
   assert.equal((await loadAll(plugin(google))).length, 2);
 });
@@ -164,7 +164,7 @@ test("サービスアカウントの鍵で署名して、アクセストーク�
 
 test("鍵や ID の形が違うときは、始める前に断る。鍵の中身はエラーに載せない", () => {
   const create = (key: string, spreadsheetId: string) =>
-    factory.create({ spreadsheetId }, { env: () => key, sessions: { appendSession: async () => {}, loadSession: async () => [] }, shared: { set: async () => {}, get: async () => null, delete: async () => {}, increment: async () => 1 }, busy: async () => false });
+    factory.create({ spreadsheetId }, { env: () => key, sessions: { appendSession: async () => {}, loadSession: async () => [] }, shared: { set: async () => {}, get: async () => null, delete: async () => {}, increment: async () => 1 }, busy: async () => false, file: async () => null });
   assert.equal(create(KEY, "book-1").name, "sheets");
   assert.throws(() => create(KEY, "https://docs.google.com/spreadsheets/d/book-1/edit"), /spreadsheetId/);
   for (const broken of ["秘密の中身", KEY.slice(0, 300), JSON.stringify({ type: "authorized_user" })]) {

@@ -16,7 +16,7 @@ const factory: ToolPluginFactory = {
     const place = { host, port: parsePort(settings.port, "ssh") };
     const { environment, guide, ...login } = parseLogin(settings, "ssh", env("WORKSPACE_SSH_KEY"));
     const remote = new Remote({ ...login, locate: async () => place, environment: () => environment });
-    return { name: "ssh", ...desk(remote, `${KEEP}\n${guide}`) };
+    return { name: "ssh", placesFiles: true, ...desk(remote, `${KEEP}\n${guide}`) };
   },
 };
 

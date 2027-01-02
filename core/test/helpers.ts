@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { DEFAULT_FILE_LIMITS } from "../src/files.ts";
 import type { TestContext } from "node:test";
 import type { Config } from "../src/config.ts";
 import type { BackingStore, ModelPlugin, ModelRequest, ModelResult } from "../src/ports.ts";
@@ -32,6 +33,7 @@ export const config: Config = {
   bots: [{ id: "bot", name: "Bot", llm: "fake", systemPrompt: "test", tools: ["web"], toolsets: [], maxSteps: 80 }],
   tools: {},
   channels: { lead: "bot", work: "bot" },
+  files: DEFAULT_FILE_LIMITS,
   store: { plugin: "none", settings: {} },
   auth: { plugin: "none", settings: {} },
 };

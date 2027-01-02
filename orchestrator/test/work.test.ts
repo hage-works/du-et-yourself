@@ -29,7 +29,7 @@ test("リポジトリを直して push し、PR の許可を待ち、許可さ�
   ];
   const outputs: string[] = [];
   const llm = await listen(t, createServer(async (request, response) => {
-    if (request.url === "/health") return response.end("{}");
+    if (request.method === "GET") return response.end("{}");
     const { messages } = JSON.parse((await request.toArray()).join(""));
     outputs.push(messages.at(-1).content);
     const turn = turns.shift()!;
@@ -38,7 +38,7 @@ test("リポジトリを直して push し、PR の許可を待ち、許可さ�
   }));
 
   const store = await RedisStore.connect(process.env.TEST_REDIS_URL ?? "redis://127.0.0.1:6379", `test:${randomUUID()}:`);
-  const plugins = new Map([["home", llamaServer({ url: llm, apiKey: "k", sessions: store })]]);
+  const plugins = new Map([["home", llamaServer({ url: llm, apiKey: "k", sessions: store, shared: store.shared, file: async () => null })]]);
   const models = new ModelCatalog(store, home.config, plugins);
   const worker = new Worker(store, home.config, plugins, { pollMs: 20 }, models, new Toolbox(home.config, home.tools));
   await worker.start();

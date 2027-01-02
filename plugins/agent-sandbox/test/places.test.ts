@@ -45,7 +45,7 @@ async function start(t: TestContext, over: Partial<PlacesOptions> = {}) {
     });
     const call = (name: string, input: object, threadId = ALICE, signal = new AbortController().signal): Promise<ToolOutput> => {
       const tool = plugin.tools.find((candidate) => candidate.name === name)!;
-      return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {} });
+      return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {}, files: async () => [], share: async () => null });
     };
     const sh = async (command: string, threadId = ALICE) => (await call("shell", { command }, threadId)).text.replace(/^終了コード: 0\n?/, "");
     return { places, plugin, call, sh };
@@ -178,7 +178,7 @@ test("用意できなければ、Kubernetes の言う理由を付けて知らせ
 test("設定の書き間違いは、始める前に断る", () => {
   const context = { env: () => "key", shared: {}, busy: async () => false } as never;
   const settings = { namespace: "work", user: "mdc", hostKey: "ssh-ed25519 AAAA", workspace: "/workspace", max: 3, kinds: { ts: { pool: "ts", description: "Node.js" } } };
-  assert.deepEqual(factory.create(settings, context).tools.map((tool) => tool.name), ["shell", "read_file", "write_file", "edit_file"]);
+  assert.deepEqual(factory.create(settings, context).tools.map((tool) => tool.name), ["shell", "read_file", "write_file", "edit_file", "share_file"]);
   for (const wrong of [{ max: 0 }, { kinds: {} }, { kinds: { ts: { pool: "ts" } } }, { namespace: "" }, { idleMinutes: "x" }, { host: "x" }]) {
     assert.throws(() => factory.create({ ...settings, ...wrong }, context), ConfigError, JSON.stringify(wrong));
   }

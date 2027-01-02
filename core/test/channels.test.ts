@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { object, string } from "zod";
 import type { Config } from "../src/config.ts";
 import { restoreIfEmpty, Flusher } from "../src/flusher.ts";
+import { Files } from "../src/files.ts";
 import { createApp } from "../src/http/app.ts";
 import { changesResponse } from "../src/http/changes.ts";
 import { ModelCatalog } from "../src/models.ts";
@@ -315,6 +316,40 @@ test("区画の中のスレッドの中身は、画面には出て、共通の�
   assert.match(requests.lead[1]!.prompt, /「棚」[^]*（終わった）: （別の区画の作業なので/);
   assert.match((await log()).at(-1)!, /別の区画の作業なので、中身を読めません/);
   assert.doesNotMatch(JSON.stringify(requests.lead), /1234/);
+});
+
+test("チャンネルで付けたファイルは、起こしたスレッドに渡り、スレッドが作ったファイルは、報告と一緒にチャンネルに出る。別の区画のものは、司令役に渡さない", async (t) => {
+  for (const area of [undefined, "家"]) {
+    const store = await connect(t);
+    const used = { ...config, bots: config.bots.map((bot) => (bot.id === "worker" && area ? { ...bot, area } : bot)) };
+    const { api, channel, say, log, threads, quiet } = await open(store, "", used);
+    const read: string[] = [];
+    await start(t, store,
+      async ({ prompt, callTool }) => {
+        if (prompt.includes("結果は")) return answer((await callTool("read_attachment", { name: "結果.csv" })).text);
+        await callTool("start_thread", { title: "集計" });
+        return answer("任せました");
+      },
+      async ({ callTool }) => {
+        read.push((await callTool("read_attachment", { name: "元.csv" })).text);
+        await callTool("share_file", { name: "結果.csv", content: "合計,3" });
+        await callTool("report", { kind: "done", summary: "集計しました。" });
+        return answer("できました");
+      }, { config: used });
+    const files = new Files(store);
+    const { id } = await files.add(randomUUID(), "元.csv", "", Buffer.from("1,2"));
+    await api(`threads/${channel.leadThreadId}/messages`, { id: randomUUID(), text: "集計して", files: [id] });
+    await until("報告", async () => (await log()).includes("report:集計しました。"));
+    await quiet();
+    assert.match(read[0]!, /\n1,2$/);
+    const [thread] = await threads();
+    const shared = (await store.listMessages(thread!.id)).at(-1)!.data.files!;
+    assert.deepEqual((await store.listMessages(channel.leadThreadId)).find(({ data }) => data.report)?.data.files, shared);
+    assert.equal(shared[0]?.name, "結果.csv");
+    await say("結果は?");
+    await quiet();
+    assert.match((await log()).at(-1)!, area ? /結果\.csv というファイルは付いていません/ : /合計,3$/);
+  }
 });
 
 test("区画の中の司令役は、外の Bot にスレッドを任せられない", async (t) => {

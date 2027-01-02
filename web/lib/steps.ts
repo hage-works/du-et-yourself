@@ -25,8 +25,8 @@ export function headlineOf({ input, approval }: StepView): string {
   if (approval) return approval.summary;
   let value: unknown;
   try { value = JSON.parse(input); } catch { return input.slice(0, 200); }
-  const { command, path } = value as Record<string, unknown>;
-  const text = command ?? path ?? input;
+  const { command, path, name } = value as Record<string, unknown>;
+  const text = command ?? path ?? name ?? input;
   return String(text).trim().split("\n")[0]!.slice(0, 200);
 }
 

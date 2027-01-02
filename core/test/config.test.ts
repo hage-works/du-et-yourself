@@ -43,3 +43,10 @@ test("見本の、注釈にしてある道具の設定も読める", () => {
   assert.deepEqual(Object.keys(config.tools), ["workspace", "github"]);
   assert.equal(config.tools.workspace?.settings.port, 2222);
 });
+
+test("ファイルの上限は、書いた分だけ変わる。置き場所より大きな 1 つは断る", () => {
+  const { files } = parseConfig(`${example}\nfiles: { maxFileMB: 20 }\n`);
+  assert.deepEqual(files, { maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 128 * 1024 * 1024, keepDays: 30 });
+  assert.throws(() => parseConfig(`${example}\nfiles: { maxFileMB: 200 }\n`), ConfigError);
+  assert.throws(() => parseConfig(`${example}\nfiles: { days: 3 }\n`), ConfigError);
+});

@@ -10,8 +10,11 @@ export function keysFor(prefix: string) {
     threadSteps: (threadId: string) => `${prefix}thread:${threadId}:steps`,
     memories: (scope: string, owner: string) => `${prefix}memories:${scope}:${owner}`,
     schedules: (owner: string) => `${prefix}schedules:${owner}`,
+    /** 消えていないファイル。 */
+    files: `${prefix}files`,
+    blob: (name: string) => `${prefix}blob:${name}`,
     watches: (owner: string) => `${prefix}watches:${owner}`,
-    /** 次に始める時刻の順に並べた、予定か見張り。 */
+    /** 次に始める時刻の順に並べた予定か見張りと、消す時刻の順に並べたファイル。 */
     due: (table: string) => `${prefix}due:${table}`,
     /** 知らせる道ごとの、知らせるかもしれない記録（表:ID）。送る時刻の順に並ぶ。 */
     notices: (route: string) => `${prefix}notices:${route}`,

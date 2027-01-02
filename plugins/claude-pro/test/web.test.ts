@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { crc32, deflateSync } from "node:zlib";
 import { test, type TestContext } from "node:test";
 import { InMemorySessionStore, query } from "@anthropic-ai/claude-agent-sdk";
 import { object, string } from "zod";
-import type { ModelRequest } from "@du-et-yourself/core/ports";
+import type { ModelFile, ModelRequest } from "@du-et-yourself/core/ports";
 import { claudePro } from "../src/plugin.ts";
 
 /** モデルが返すもの。ツールの呼び出しか、最後の答え。 */
@@ -15,7 +16,7 @@ type Body = { tools?: { name: string; type?: string }[]; messages: { role: strin
 const FOUND = "https://found.invalid/weather";
 
 /** Claude API の代わり。会話には決めた順に答え、検索には FOUND を返す。ツールの結果を集める。 */
-async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, string> = {}, over: Partial<ModelRequest> = {}) {
+async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, string> = {}, over: Partial<ModelRequest> = {}, files: ModelFile[] = []) {
   const results = new Map<string, string>();
   const conversations: string[] = [];
   let calls = 0;
@@ -56,17 +57,26 @@ async function fakeApi(t: TestContext, turns: Turn[], headers: Record<string, st
 
   // 本物の Claude Code を動かし、API の向き先だけを替える。
   const shared = new Map<string, string>();
+  const sessions = new InMemorySessionStore();
+  const saved: string[] = [];
   const plugin = claudePro({
     oauthToken: "token",
     shared: { get: async (key) => shared.get(key) ?? null, set: async (key, value) => void shared.set(key, value) },
-    sessions: new InMemorySessionStore(),
+    sessions: {
+      append: async (key, entries) => {
+        saved.push(JSON.stringify(entries));
+        await sessions.append(key, entries);
+      },
+      load: (key) => sessions.load(key),
+    },
+    file: async (id) => files.find((file) => file.id === id) ?? null,
     start: ({ prompt, options }) => query({ prompt, options: { ...options, env: { ...options.env, ANTHROPIC_BASE_URL: url } } }),
   });
-  const run = (prompt: string) => plugin.run({
+  const run = (prompt: string, more: Partial<ModelRequest> = {}) => plugin.run({
     threadId: "t", model: "claude-opus-5-6", systemPrompt: "s", prompt, tools: ["web"], functions: [], callTool: async () => ({ ok: true, text: "" }),
-    signal: new AbortController().signal, onText: () => {}, ...over,
+    signal: new AbortController().signal, onText: () => {}, ...over, ...more,
   });
-  return { run, quota: () => plugin.quota!(), results: () => [...results.values()], conversations: () => conversations };
+  return { run, saved: () => saved.join("\n"), quota: () => plugin.quota!(), results: () => [...results.values()], conversations: () => conversations };
 }
 
 const fetchPage = (url: string): Turn => ({ tool: "WebFetch", input: { url, prompt: "要約" } });
@@ -142,7 +152,7 @@ test("本物の Claude Code から、API のヘッダーにある枠の残りを
 });
 
 test("道具を使っている途中に届いた利用者の言葉を、同じ答えの中で Claude に渡す", async (t) => {
-  const said = ["やっぱり赤で", null];
+  const said = [{ text: "やっぱり赤で", files: [] }, null];
   const api = await fakeApi(t, [{ tool: "mcp__du__shell", input: { command: "ls" } }, { tool: "mcp__du__shell", input: { command: "pwd" } }, "答え"], {}, {
     tools: [],
     functions: [{ name: "shell", description: "コマンドを動かす", input: object({ command: string() }) }],
@@ -155,4 +165,60 @@ test("道具を使っている途中に届いた利用者の言葉を、同じ�
   assert.match(second ?? "", /やっぱり赤で/);
   assert.match(third ?? "", /やっぱり赤で/);
   assert.equal(api.conversations().length, 3);
+});
+
+/** 中身が乱れた、圧縮の利かない PNG。 */
+function png(width: number, height: number): string {
+  const rows = Buffer.alloc(height * (width * 3 + 1));
+  for (let i = 0, x = 7; i < rows.length; i++) rows[i] = i % (width * 3 + 1) === 0 ? 0 : (x = (x * 1_103_515_245 + 12_345) & 0x7fffffff) >> 16;
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0]);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+}
+
+test("画像と PDF を見せる。セッションの記録には中身を残さず、続きから始めるときに入れ直す。消したものは、消えたと伝える", async (t) => {
+  const image: ModelFile = { id: "11111111-1111-4111-8111-111111111111", name: "画面.png", kind: "image", type: "image/png", data: png(40, 30) };
+  const wide: ModelFile = { id: "22222222-2222-4222-8222-222222222222", name: "大きな図.png", kind: "image", type: "image/png", data: png(1_400, 1_100) };
+  const pdf: ModelFile = { id: "33333333-3333-4333-8333-333333333333", name: "資料.pdf", kind: "pdf", type: "application/pdf", data: Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF").toString("base64") };
+  const files = [image, wide, pdf];
+  const outputs = [[wide], [pdf], []].map((files) => ({ ok: true, text: "この後に見せます", files }));
+  let called = 0;
+  const read = { tool: "mcp__du__read_attachment", input: { command: "x" } };
+  const api = await fakeApi(t, [read, read, read, "見えた", "続き", "もう一度"], {}, {
+    tools: [], functions: [{ name: "read_attachment", description: "読む", input: object({ command: string() }) }], callTool: async () => {
+      // 番を切り上げた後の道具に時間がかかっても、途中で閉じない。
+      if (called++ === 2) await new Promise((resolve) => setTimeout(resolve, 1_500));
+      return outputs.shift()!;
+    },
+  }, files);
+  const first = await api.run("これは何?", { files: [image] });
+  assert.ok(first.kind === "answer" && first.text === "見えた", JSON.stringify(first));
+  // PDF を渡すために番を切り上げた後も、道具を使える。
+  assert.equal(called, 3);
+  assert.equal(first.usage!.outputTokens, 4);
+  const [one, two, three] = api.conversations();
+  const has = (conversation: string | undefined) => files.map(({ data }) => conversation!.includes(data));
+  assert.deepEqual([has(one), has(two), has(three)], [[true, false, false], [true, true, false], [true, true, true]]);
+  assert.match(one!, /画面\.png[^]*これは何\?/);
+
+  assert.deepEqual(has(api.saved()), [false, false, false]);
+  assert.ok(api.saved().length < 100_000, `記録が大きすぎます: ${api.saved().length}`);
+  const second = await api.run("続けて", { resume: first.session! });
+  assert.ok(second.kind === "answer" && second.text === "続き", JSON.stringify(second));
+  assert.deepEqual(has(api.conversations()[4]), [true, true, true]);
+
+  files.splice(0, 2);
+  await api.run("dey-file:33333333-3333-4333-8333-333333333333", { resume: first.session! });
+  const last = api.conversations()[5]!;
+  assert.ok(!last.includes(image.data) && !last.includes(wide.data) && last.includes(pdf.data));
+  assert.match(last, /もうありません/);
+  assert.match(last, /"dey-file:33333333/);
 });

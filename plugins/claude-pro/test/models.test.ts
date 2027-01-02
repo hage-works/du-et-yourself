@@ -37,6 +37,7 @@ async function start(t: TestContext, refused: string[] = []) {
     oauthToken: "token",
     shared: { get: async (key) => shared.get(key) ?? null, set: async (key, value) => void shared.set(key, value) },
     sessions: new InMemorySessionStore(),
+    file: async () => null,
     start: ({ prompt, options }) => query({ prompt, options: { ...options, env: { ...options.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` } } }),
   });
   const run = (model: string, effort?: Effort) => plugin.run({

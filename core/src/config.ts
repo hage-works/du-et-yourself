@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { DEFAULT_FILE_LIMITS, type FileLimits } from "./files.ts";
 import { TOOLS, type Approval, type ModelSpec, type Tool } from "./ports.ts";
 import { EFFORTS, type Effort } from "./records.ts";
 import { ConfigError, dict, known, text, type Dict } from "./settings.ts";
@@ -69,6 +70,8 @@ export type Config = {
     /** 全部の Pod で同時に進めるスレッドの数の上限。作業場の数に合わせる。なければ、Pod の数で決まる。 */
     parallel?: number;
   };
+  /** 会話に付けるファイルの上限と、残す日数。 */
+  files: FileLimits;
   /** 本体。 */
   store: PluginChoice;
   /** 画面を開いていない人への知らせ。url は、知らせから開く画面の場所。なければ知らせない。 */
@@ -91,7 +94,7 @@ const DEFAULT_MAX_STEPS = 80;
 
 export function parseConfig(source: string): Config {
   const root = dict(parse(source), "config");
-  known(root, ["bots", "models", "tools", "channels", "store", "auth", "notices"], "config");
+  known(root, ["bots", "models", "tools", "channels", "files", "store", "auth", "notices"], "config");
 
   const models: Record<string, ModelConfig> = {};
   for (const [name, raw] of Object.entries(dict(root.models, "models"))) {
@@ -151,7 +154,7 @@ export function parseConfig(source: string): Config {
     return id;
   };
 
-  return { bots, models, tools, channels: { lead: botFor("lead"), work: botFor("work"), ...(parallel !== undefined && { parallel: parallel as number }) }, store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth"), ...(root.notices !== undefined && { notices: parseNotices(root.notices) }) };
+  return { bots, models, tools, channels: { lead: botFor("lead"), work: botFor("work"), ...(parallel !== undefined && { parallel: parallel as number }) }, files: parseFiles(root.files), store: parseChoice(root.store, "store"), auth: parseChoice(root.auth, "auth"), ...(root.notices !== undefined && { notices: parseNotices(root.notices) }) };
 }
 
 function parseTools(raw: unknown, toolsets: string[], path: string): Pick<BotConfig, "tools" | "toolsets"> {
@@ -161,6 +164,22 @@ function parseTools(raw: unknown, toolsets: string[], path: string): Pick<BotCon
   const unknown = raw.find((name) => !names.includes(name));
   if (unknown !== undefined) throw new ConfigError(`${path} の ${String(unknown)} は使えません。使えるのは ${names.join("、")} です`);
   return { tools: TOOLS.filter((name) => raw.includes(name)), toolsets: toolsets.filter((name) => raw.includes(name)) };
+}
+
+const MB = 1024 * 1024;
+
+function parseFiles(raw: unknown): FileLimits {
+  if (raw === undefined) return DEFAULT_FILE_LIMITS;
+  const files = dict(raw, "files");
+  known(files, ["maxFileMB", "maxTotalMB", "keepDays"], "files");
+  const value = (key: string, usual: number) => (files[key] === undefined ? usual : positive(files[key], `files.${key}`));
+  const limits = {
+    maxFileBytes: value("maxFileMB", DEFAULT_FILE_LIMITS.maxFileBytes / MB) * MB,
+    maxTotalBytes: value("maxTotalMB", DEFAULT_FILE_LIMITS.maxTotalBytes / MB) * MB,
+    keepDays: value("keepDays", DEFAULT_FILE_LIMITS.keepDays),
+  };
+  if (limits.maxFileBytes > limits.maxTotalBytes) throw new ConfigError("files.maxFileMB は、files.maxTotalMB を超えられません");
+  return limits;
 }
 
 function parseChoices(raw: unknown, path: string): string[] {

@@ -150,6 +150,29 @@ summary { padding: 5px 0; cursor: pointer; }
 .composer:focus-within { border-color: var(--accent); }
 .composer textarea { flex: 1; min-width: 0; max-height: 40dvh; padding: 5px 6px; border: 0; outline: 0; resize: none; background: none; color: inherit; font: inherit; field-sizing: content; }
 .composer textarea::placeholder { color: var(--quiet); }
+.composer .attach { width: 38px; padding: 6px 0; border-color: transparent; background: none; color: var(--quiet); }
+.composer.dropping { border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--raised)); }
+.warning { margin-bottom: 6px; color: var(--alert); font-size: 13px; }
+
+.files { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.message.user .files { justify-content: flex-end; }
+.file { display: grid; gap: 2px; align-content: start; min-width: 0; max-width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); text-align: left; }
+.file-name { overflow-wrap: anywhere; }
+.file-end { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.message .file-end .meta { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file button { flex: none; padding: 1px 10px; font-size: 13px; }
+.file button.quiet { margin-right: -10px; border-color: transparent; background: none; color: var(--quiet); }
+.file.shown { width: min-content; min-width: 210px; padding: 6px 12px 6px 6px; }
+.file.shown .picture { margin-right: -6px; }
+.picture { display: block; }
+/* 絵が届く前から場所を取り、届いたときに文が動かないようにする。 */
+.picture img { display: block; width: auto; margin: 0 auto; max-width: min(360px, 68vw); height: 200px; object-fit: contain; border-radius: 6px; background: var(--panel); }
+.file.gone { color: var(--quiet); border-style: dashed; background: none; }
+.tray { margin: 0 0 8px; }
+.tray .file { max-width: 220px; }
+.tray .file-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tray .picture img { width: 100%; height: 84px; }
+.tray .failed { border-color: var(--alert); }
 
 .markdown { overflow-wrap: anywhere; }
 .markdown > * + * { margin-top: 12px; }
@@ -204,6 +227,8 @@ summary { padding: 5px 0; cursor: pointer; }
   .conversation header .meta { display: none; }
   .composer:has(button + button) { flex-wrap: wrap; justify-content: flex-end; }
   .composer:has(button + button) textarea { flex-basis: 100%; }
+  .composer:has(button + button) .attach { order: 1; margin-right: auto; }
+  .composer:has(button + button) textarea ~ button { order: 2; }
   .models > .meta { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .app[data-page="chat"] .quota-strip { display: flex; flex-wrap: wrap; gap: 0 16px; padding: 4px 16px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; }
   .sidebar { border-right: 0; }

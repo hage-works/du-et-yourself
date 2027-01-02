@@ -48,6 +48,32 @@ export type Effort = (typeof EFFORTS)[number];
 /** llm は設定の models の名前。model がなければそのいつものモデル、effort がなければそのモデルの初めの段階。 */
 export type ModelPick = { llm: string; model?: string; effort?: Effort };
 
+/** image と pdf は、見られるモデルがある。text は、どのモデルでも道具で読める。other は、作業環境の道具でだけ開ける。 */
+export type FileKind = "image" | "pdf" | "text" | "other";
+
+/** 発言に付けたファイル。中身が残っているかは、読みに行くまで分からない。 */
+export type FileRef = { id: string; name: string; kind: FileKind; size: number };
+
+/** ファイルについての記録。中身はここには入れない（files.ts）。 */
+export type StoredFile = {
+  name: string;
+  kind: FileKind;
+  /** 画面に返すときの種類。 */
+  type: string;
+  /** 縮めた画像を別に置いていれば、その種類。 */
+  view?: string;
+  size: number;
+  /** 縮めた画像も合わせて、置いている大きさ。消したら 0。 */
+  stored: number;
+  /** 送った人の ID。会話に付くまでは、この人だけが見られる。 */
+  owner: string;
+  /** new は、まだ会話に付いていない。kept は付いた。gone は消した。 */
+  state: "new" | "kept" | "gone";
+  createdAt: number;
+  /** 消す時刻。消し終えたら null。 */
+  nextAt: number | null;
+};
+
 /** どのモデルに答えさせるか。人か司令役が指すか、予定に書いてあるか、AI に選ばせる。 */
 export type ModelChoice = ({ by: "person" | "lead" | "schedule" } & ModelPick) | { by: "ai" };
 
@@ -75,6 +101,7 @@ export type Message = {
   copiedFrom?: string;
   /** Bot の答えに付く。 */
   answeredBy?: AnsweredBy;
+  files?: FileRef[];
 };
 
 export type TaskState = "running" | "done" | "failed" | "stopped" | "limited" | "undecided";
@@ -244,11 +271,12 @@ export type Tables = {
   memories: Memory;
   schedules: Schedule;
   watches: Watch;
+  files: StoredFile;
 };
 
 export type TableName = keyof Tables;
 
-export const TABLE_NAMES: readonly TableName[] = ["channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals", "memories", "schedules", "watches"];
+export const TABLE_NAMES: readonly TableName[] = ["channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals", "memories", "schedules", "watches", "files"];
 
 /**
  * 書き込む記録。版の番号は Redis が付ける。

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import type { Config } from "@du-et-yourself/core/config";
+import { DEFAULT_FILE_LIMITS } from "@du-et-yourself/core/files";
 import type { PluginContext } from "@du-et-yourself/core/ports";
 import { ConfigError } from "@du-et-yourself/core/settings";
 import { createAuth, createBackingStore, createModels, createNotifiers, createTools } from "../src/plugins.ts";
@@ -15,11 +16,12 @@ const context: PluginContext = {
   env: (name) => (name === "GOOGLE_SERVICE_ACCOUNT_KEY" ? serviceAccount : name),
   sessions: { appendSession: async () => {}, loadSession: async () => [] },
   shared: { set: async () => {}, get: async () => null, delete: async () => {}, increment: async () => 1 },
+  file: async () => null,
   busy: async () => false,
 };
 
 function config(model: string, store: Config["store"]): Config {
-  return { bots: [], tools: {}, channels: { lead: "", work: "" }, models: { main: { plugin: model, model: "m", maxRunsPerDay: 1, settings: {} } }, store, auth: { plugin: "none", settings: {} } };
+  return { bots: [], tools: {}, channels: { lead: "", work: "" }, models: { main: { plugin: model, model: "m", maxRunsPerDay: 1, settings: {} } }, files: DEFAULT_FILE_LIMITS, store, auth: { plugin: "none", settings: {} } };
 }
 
 test("config.yaml に書いた名前でプラグインを選ぶ", () => {

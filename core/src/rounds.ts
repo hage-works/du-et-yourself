@@ -1,5 +1,6 @@
 import { getLogger } from "@logtape/logtape";
 import type { Config } from "./config.ts";
+import { Files } from "./files.ts";
 import { idFrom } from "./id.ts";
 import type { Message, NewRecord, Schedule, Thread, Watch } from "./records.ts";
 import type { RecordVersion, RedisStore } from "./redis/store.ts";
@@ -30,7 +31,7 @@ const WATCH_TIMEOUT_MS = 60_000;
 type Due<T> = RecordVersion & { data: T };
 
 /**
- * 巡回: 予定の時刻が来た会話と、見張っている相手が変わった会話の、Bot を始める。どの Pod でも動く。
+ * 巡回: 予定の時刻が来た会話と、見張っている相手が変わった会話の、Bot を始める。期限の過ぎたファイルも消す。どの Pod でも動く。
  * 始めることと、予定を次へ進めることを Redis の中で一度に行い、ID も時刻から決めるので、同じ回が 2 度始まることはない。
  */
 export class Rounds {
@@ -38,15 +39,17 @@ export class Rounds {
   private readonly config: Config;
   private readonly toolbox: Toolbox;
   private readonly options: RoundsOptions;
+  private readonly files: Files;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private current: Promise<unknown> = Promise.resolve();
   private readonly stopping = new AbortController();
 
-  constructor(store: RedisStore, config: Config, toolbox: Toolbox, options: Partial<RoundsOptions> = {}) {
+  constructor(store: RedisStore, config: Config, toolbox: Toolbox, options: Partial<RoundsOptions> = {}, files = new Files(store)) {
     this.store = store;
     this.config = config;
     this.toolbox = toolbox;
     this.options = { ...DEFAULTS, ...options };
+    this.files = files;
   }
 
   start(): void {
@@ -66,6 +69,7 @@ export class Rounds {
   /** 時刻の来たものを、なくなるまで 1 つずつ進める。 */
   private async round(): Promise<void> {
     const { signal } = this.stopping;
+    await this.files.sweep().catch((error) => log.warn("期限の過ぎたファイルを消せませんでした", { error }));
     for (let due; !signal.aborted && (due = await this.store.takeDue("schedules", this.options.againMs)) !== null;) await this.fire(due);
     for (let due; !signal.aborted && (due = await this.store.takeDue("watches", this.options.watchMs)) !== null;) {
       // 相手が返事をしなくても、ほかの見張りは続ける。次の間隔で、もう一度見に行く。
@@ -128,7 +132,7 @@ export class Rounds {
       },
       ...(said ? [{
         table: "messages" as const, id: idFrom(copyId), deliver: "inbox" as const,
-        data: { threadId, role: "user" as const, text: said.text, createdAt: now, copiedFrom: schedule.messageId, ...(said.author && { author: said.author }) },
+        data: { threadId, role: "user" as const, text: said.text, createdAt: now, copiedFrom: schedule.messageId, ...(said.author && { author: said.author }), ...(said.files && { files: said.files }) },
       }] : []),
     ];
   }
