@@ -1,5 +1,6 @@
-import { boolean, enum as choice, object, string } from "zod";
-import { defineTool, type ToolOutput, type ToolPlugin } from "@du-et-yourself/core/ports";
+import { boolean, enum as choice, int, object, string } from "zod";
+import { defineTool, type ToolContext, type ToolOutput, type ToolPlugin } from "@du-et-yourself/core/ports";
+import { watchPull } from "./watch.ts";
 
 export type GithubOptions = {
   token: string;
@@ -40,9 +41,17 @@ export function github({ token, repositories, api = "https://api.github.com" }: 
 
   return {
     name: "github",
-    guide: `GitHub（github_read、create_pull_request）:
+    guide: `GitHub（github_read、create_pull_request、watch_pull_request）:
 - 使えるリポジトリは ${repositories.join("、")}。
-- 変更は、作業環境で直して確かめ、ブランチを push してから、create_pull_request で PR を作る。取り込む（マージする）のは利用者で、あなたにはできない。`,
+- 変更は、作業環境で直して確かめ、ブランチを push してから、create_pull_request で PR を作る。取り込む（マージする）のは利用者で、あなたにはできない。
+- 作った PR は、自動で見張っている。CI の失敗、コンフリクト、コメントがあれば、続きが始まる。CI が終わるのを待ったり、くり返し見に行ったりしない。
+- CI が失敗したら、ログで原因を確かめ、同じブランチで直して push する。テストを消したり飛ばしたりして通さない。コメントのうち、利用者にしか決められないことは、直さずに聞く。`,
+    watch: async (request) => {
+      const [repository, number] = request.subject.split("#");
+      const name = allowed.get(repository!.toLowerCase());
+      if (!name) return { cursor: "", over: notAllowed(repository!) };
+      return watchPull((path) => call(path, request.signal), name, Number(number), request);
+    },
     tools: [
       defineTool({
         name: "github_read",
@@ -78,14 +87,15 @@ export function github({ token, repositories, api = "https://api.github.com" }: 
         approval: "ask",
         summary: ({ repository, title }) => `${repository} に PR「${title}」を作る`,
         refuse: ({ repository }) => (allowed.has(repository.toLowerCase()) ? null : notAllowed(repository)),
-        async run({ repository, head, base, title, body, draft = false }, { signal }) {
+        async run({ repository, head, base, title, body, draft = false }, context) {
+          const { signal } = context;
           const name = allowed.get(repository.toLowerCase());
           if (!name) return { ok: false, text: notAllowed(repository) };
           const [owner] = name.split("/");
           const open = await call(`repos/${name}/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}`, signal);
           if (!open.ok) return refused(open.status, await open.text());
-          const [existing] = (await open.json()) as { html_url: string }[];
-          if (existing) return { ok: true, text: `このブランチの PR は、もうあります: ${existing.html_url}` };
+          const [existing] = (await open.json()) as Opened[];
+          if (existing) return opened(context, name, existing, "このブランチの PR は、もうあります");
 
           let target = base;
           if (target === undefined) {
@@ -97,11 +107,43 @@ export function github({ token, repositories, api = "https://api.github.com" }: 
           // 5xx では、作られたかどうか分からない。
           if (created.status >= 500) throw new Error(`GitHub が ${created.status} を返しました`);
           if (!created.ok) return refused(created.status, await created.text());
-          return { ok: true, text: `PR を作りました: ${((await created.json()) as { html_url: string }).html_url}` };
+          return opened(context, name, (await created.json()) as Opened, "PR を作りました");
+        },
+      }),
+      defineTool({
+        name: "watch_pull_request",
+        description: "開いている PR を見張る。CI の失敗、コンフリクト、コメントがあれば、この会話の続きが始まる。自分で作った PR は、もう見張っている。",
+        input: object({
+          repository: string().describe("「持ち主/名前」の形"),
+          number: int().min(1),
+          stop: boolean().optional().describe("true なら、見張りをやめる"),
+        }),
+        approval: "run",
+        async run({ repository, number, stop = false }, context) {
+          const name = allowed.get(repository.toLowerCase());
+          if (!name) return { ok: false, text: notAllowed(repository) };
+          if (stop) {
+            await context.watch(subjectOf(name, number), "", false);
+            return { ok: true, text: `${subjectOf(name, number)} の見張りをやめました。` };
+          }
+          const response = await call(`repos/${name}/pulls/${number}`, context.signal);
+          if (!response.ok) return refused(response.status, await response.text());
+          const pull = (await response.json()) as Opened & { state: string };
+          if (pull.state !== "open") return { ok: false, text: "この PR は、もう閉じています。" };
+          return opened(context, name, pull, "見張りを始めました");
         },
       }),
     ],
   };
+}
+
+type Opened = { html_url: string; number: number; title: string };
+
+const subjectOf = (name: string, number: number) => `${name}#${number}`;
+
+async function opened(context: ToolContext, name: string, { number, title, html_url }: Opened, text: string): Promise<ToolOutput> {
+  await context.watch(subjectOf(name, number), `${subjectOf(name, number)} ${title}`);
+  return { ok: true, text: `${text}: ${html_url}` };
 }
 
 function refused(status: number, text: string): ToolOutput {

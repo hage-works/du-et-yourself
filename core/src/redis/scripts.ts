@@ -77,8 +77,8 @@ end
 `;
 
 /**
- * ARGV: prefix, threadId, messageId, records, create（会話を作るなら 1）, 返事をする許可の ID（なければ空）
- * 同じ messageId の 2 回目は何もせず 0。会話を作るときに同じ ID の会話があれば -1。もう待っていない許可への返事なら -2。
+ * ARGV: prefix, threadId, messageId, records, create（会話を作るなら 1）, 返事をする許可の ID（なければ空）, 変わっていないはずの記録（表:ID。なければ空）とその版
+ * 同じ messageId の 2 回目は何もせず 0。会話を作るときに同じ ID の会話があれば -1。もう待っていない許可への返事か、その記録が変わっていれば -2。
  */
 export const SUBMIT = `${WRITE_RECORDS}
 local prefix, thread, message = ARGV[1], ARGV[2], ARGV[3]
@@ -88,6 +88,7 @@ if ARGV[6] ~= '' then
   local approval = redis.call('HGET', prefix .. 'rec:approvals:' .. ARGV[6], 'json')
   if not approval or cjson.decode(approval).state ~= 'waiting' then return -2 end
 end
+if ARGV[7] ~= '' and redis.call('HGET', prefix .. 'rec:' .. ARGV[7], 'version') ~= ARGV[8] then return -2 end
 write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
 add_to_inbox(prefix, thread, message)
 return 1
@@ -209,6 +210,25 @@ export const WRITE = `${WRITE_RECORDS}
 write_records(ARGV[1], now_ms(), cjson.decode(ARGV[2]))
 redis.call('PUBLISH', ARGV[1] .. 'changes', '')
 return 1
+`;
+
+/** ARGV: prefix, 変わっていないはずの記録（表:ID）, その版, records。変わっていれば、何もせず 0。 */
+export const WRITE_IF = `${WRITE_RECORDS}
+local prefix = ARGV[1]
+if redis.call('HGET', prefix .. 'rec:' .. ARGV[2], 'version') ~= ARGV[3] then return 0 end
+write_records(prefix, now_ms(), cjson.decode(ARGV[4]))
+redis.call('PUBLISH', prefix .. 'changes', '')
+return 1
+`;
+
+/** ARGV: prefix, 表, 次に取れるまでの時間（ミリ秒）。時刻の来たものを 1 つ取る。取った Pod が落ちても、その時間の後に、また取れる。 */
+export const TAKE_DUE = `${WRITE_RECORDS}
+local key, now = ARGV[1] .. 'due:' .. ARGV[2], now_ms()
+local id = redis.call('ZRANGEBYSCORE', key, '-inf', now, 'LIMIT', 0, 1)[1]
+if not id then return false end
+redis.call('ZADD', key, now + ARGV[3], id)
+local record = redis.call('HMGET', ARGV[1] .. 'rec:' .. ARGV[2] .. ':' .. id, 'version', 'json')
+return {id, record[1], record[2]}
 `;
 
 /** ARGV: prefix, threadId, fence, 文字, 答えの中での位置。答えの途中経過を足す。 */

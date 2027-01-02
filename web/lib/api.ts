@@ -1,5 +1,5 @@
 import type { ModelChoice } from "@du-et-yourself/core/records";
-import type { BotView, ChannelView, MemoryView, ModelView, Status, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
+import type { BotView, ChannelView, MemoryView, ModelView, ScheduleView, Status, ThreadDetail, ThreadView, WatchView } from "@du-et-yourself/core/views";
 
 /** Orchestrator が断った。つながらなかったときの例外とは区別する。 */
 export class ApiError extends Error {
@@ -41,6 +41,11 @@ export const api = {
   /** shared を真にすると、どの区画の Bot にも渡す。 */
   changeMemory: (id: string, input: { text?: string; topic?: string; shared?: true }) => request<MemoryView>(`memories/${id}`, input),
   forgetMemory: (id: string) => request<{ id: string }>(`memories/${id}/forget`, {}),
+  schedules: () => request<ScheduleView[]>("schedules"),
+  changeSchedule: (id: string, action: "pause" | "resume" | "run") => request<ScheduleView>(`schedules/${id}/${action}`, {}),
+  deleteSchedule: (id: string) => request<{ id: string }>(`schedules/${id}/delete`, {}),
+  watches: () => request<WatchView[]>("watches"),
+  deleteWatch: (id: string) => request<{ id: string }>(`watches/${id}/delete`, {}),
   /** ログインを終える。次に画面を開くと、ログインから始まる。 */
   logOut: async () => {
     const response = await fetch("/auth/logout", { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });

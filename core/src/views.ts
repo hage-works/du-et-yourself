@@ -1,5 +1,5 @@
 import type { Availability, Tool } from "./ports.ts";
-import type { ApprovalRequest, Channel, Memory, Message, Report, TaskStep, User } from "./records.ts";
+import type { ApprovalRequest, Channel, Memory, Message, Report, Schedule, TaskStep, User, Watch } from "./records.ts";
 
 /** 画面（web/）と受け渡す形。画面はこれを Redis の写しとして持つ。 */
 
@@ -28,6 +28,11 @@ export type ChannelView = Channel & { id: string };
 export type MessageView = Message & { id: string };
 
 export type MemoryView = Memory & { id: string };
+
+/** whenText は、いつ始めるかを日本語にしたもの。 */
+export type ScheduleView = Schedule & { id: string; whenText: string };
+
+export type WatchView = Watch & { id: string };
 
 /** 道具を 1 回使ったこと。許可の要る道具なら、尋ねた許可も付く。 */
 export type StepView = TaskStep & { id: string; approval?: ApprovalRequest };

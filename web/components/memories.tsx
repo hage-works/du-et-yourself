@@ -8,6 +8,7 @@ import { api, reasonOf } from "../lib/api.ts";
 import { useBots } from "../lib/bots.ts";
 import { timeOf } from "../lib/clock.ts";
 import { groupsOf, linesOf } from "../lib/memories.ts";
+import { useSending } from "../lib/sending.ts";
 
 export function MemoryPage() {
   return (
@@ -142,16 +143,4 @@ function EditForm({ memory, topics, onSave, onCancel }: {
       </div>
     </form>
   );
-}
-
-/** 送っている間はボタンを押せなくし、断られたら理由を出す。 */
-function useSending(failed: string) {
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = (work: Promise<void>) => {
-    setSending(true);
-    setError(null);
-    work.catch((reason) => setError(`${failed}。${reasonOf(reason)}`)).finally(() => setSending(false));
-  };
-  return { sending, error, run };
 }

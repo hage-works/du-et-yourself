@@ -1,7 +1,7 @@
 import type { Config } from "@du-et-yourself/core/config";
 import { newChannel } from "@du-et-yourself/core/channels";
 import { newId } from "@du-et-yourself/core/id";
-import type { Memory, Message, NewRecord, Report, TaskStep, Thread } from "@du-et-yourself/core/records";
+import type { Memory, Message, NewRecord, Report, Schedule, TaskStep, Thread } from "@du-et-yourself/core/records";
 import type { RedisStore } from "@du-et-yourself/core/redis/store";
 
 /** 画面を撮るための、作り物の内容。だれでも見られる場所に置くので、本物の名前や場所は書かない。 */
@@ -23,7 +23,7 @@ export const config: Config = {
 const MINUTE = 60_000;
 
 /** 戻り値は、撮るページのパス。 */
-export async function seed(store: RedisStore): Promise<{ channel: string; asking: string; working: string }> {
+export async function seed(store: RedisStore): Promise<{ channel: string; asking: string; working: string; watched: string }> {
   const start = Date.now() - 90 * MINUTE;
   const at = (minutes: number) => start + minutes * MINUTE;
   const records: NewRecord[] = [];
@@ -112,8 +112,23 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
   say(asking, "user", 57.5, "改行は CRLF で。次からもそうして");
   say(asking, "bot", 59, "CRLF にしてあります。次の会話からもそうします。", { taskId: learned, answeredBy: local });
 
+  const schedule = (data: Pick<Schedule, "title" | "prompt" | "when"> & Partial<Schedule>) => {
+    const id = newId();
+    records.push({ table: "schedules", id, data: { owner: "", threadId: plain, messageId: newId(), botId: "secretary", state: "on", nextAt: Date.now() + 13 * 60 * MINUTE, createdAt: at(12), updatedAt: at(12), ...data } });
+    return id;
+  };
+  const weekday = { title: "朝の Issue の確認", prompt: "octo/shop に新しい Issue が来ていないかを見て、来ていたら、中身と、急ぐかどうかを伝える" };
+  schedule({ ...weekday, when: { repeat: "weekly", days: ["mon", "tue", "wed", "thu", "fri"], time: "09:00" }, llm: "home", lastAt: at(5), lastThreadId: tax });
+  schedule({ title: "部品の更新", prompt: "octo/shop の部品に新しい版が出ていないかを調べ、あれば更新の PR を作る", when: { repeat: "monthly", day: 31, time: "21:00" }, state: "off", nextAt: null });
+  schedule({ title: "とても長い名前を付けた予定が一覧で崩れないことを確かめるための見本", prompt: "買い物の一覧を見直すように伝える", when: { repeat: "interval", minutes: 180, from: at(12) } });
+  const watch = newId();
+  records.push({ table: "watches", id: watch, data: { threadId: tax, owner: "", toolset: "github", subject: "octo/shop#12", title: "octo/shop#12 税込みの計算を、合計してから丸める", state: "on", wakes: 1, nextAt: Date.now() + 60 * MINUTE, startedAt: at(19), changedAt: at(23) } });
+
   say(tax, "user", 2, "合計の税込み価格が 1 円ずれることがある。直して", { copiedFrom: newId() });
   say(tax, "bot", 20, "品目ごとに丸めていたのを、合計してから丸めるように直しました。", { taskId: newId(), answeredBy: local });
+  say(tax, "event", 23, "CI が失敗しました（コミット 1a2b3c4）。\n- check（ログは github_read の repos/octo/shop/actions/jobs/34567/logs）", { event: { kind: "watch", id: watch, title: "octo/shop#12 税込みの計算を、合計してから丸める" } });
+  say(tax, "bot", 26, "丸めた後の型が合っていなかったので直し、同じブランチに push しました。", { taskId: newId(), answeredBy: local });
+  say(tax, "event", 29, "CI がすべて通りました（コミット 5d6e7f8）。", { event: { kind: "watch", id: watch, title: "octo/shop#12 税込みの計算を、合計してから丸める" } });
   say(plain, "user", 10, "来週の予定を整理したい");
   say(plain, "bot", 11, "締め切りの近いものから並べましょう。", { answeredBy: { ...claude, chosenBy: "ai", reason: "優先順位の判断が要るため" } });
   await store.write(records);
@@ -129,5 +144,5 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
     table: "task_steps", id: newId(), data: { threadId: working, taskId: claim.taskId, tool: "shell", input: JSON.stringify({ command: "cd shop && EXPLAIN=1 pnpm run bench --filter search" }), state: "running", startedAt: Date.now() },
   }]);
   await submit(update, "配布元が戻ったので、もう一度");
-  return { channel: `/channel/${app.id}`, asking: `/chat/${asking}`, working: `/chat/${working}` };
+  return { channel: `/channel/${app.id}`, asking: `/chat/${asking}`, working: `/chat/${working}`, watched: `/chat/${tax}` };
 }

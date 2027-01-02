@@ -41,16 +41,16 @@ export type Report = { kind: ReportKind; summary: string; at: number };
 
 export type ModelResume = { plugin: string; sessionId: string; costUsd: number };
 
-/** どのモデルに答えさせるか。人か司令役が指すか、AI に選ばせる。 */
-export type ModelChoice = { by: "person" | "lead"; llm: string } | { by: "ai" };
+/** どのモデルに答えさせるか。人か司令役が指すか、予定に書いてあるか、AI に選ばせる。 */
+export type ModelChoice = { by: "person" | "lead" | "schedule"; llm: string } | { by: "ai" };
 
 /** 答えたモデルと、それを選んだのがだれか。default は、選ばずに送られた指示を Bot の llm で答えたとき。 */
-export type AnsweredBy = { llm: string; model: string; chosenBy: "person" | "lead" | "ai" | "default"; reason?: string };
+export type AnsweredBy = { llm: string; model: string; chosenBy: "person" | "lead" | "schedule" | "ai" | "default"; reason?: string };
 
 export type Message = {
   threadId: string;
-  /** decision は、道具を動かす許可への、利用者の返事。lead は、司令役からスレッドへの説明。report は、スレッドからチャンネルへの報告。 */
-  role: "user" | "bot" | "notice" | "decision" | "lead" | "report";
+  /** decision は、道具を動かす許可への、利用者の返事。lead は、司令役からスレッドへの説明。report は、スレッドからチャンネルへの報告。event は、予定の時刻が来たことと、見張っている相手の変化。 */
+  role: "user" | "bot" | "notice" | "decision" | "lead" | "report" | "event";
   text: string;
   /** 指示を書いた人。認証を使わない設定で書いた指示と、Bot の答えにはない。 */
   author?: User;
@@ -62,7 +62,9 @@ export type Message = {
   stepId?: string;
   /** report に付く。どのスレッドの報告か。 */
   report?: { threadId: string; title: string; kind: ReportKind };
-  /** 司令役が渡した、利用者の発言の写しに付く。元のメッセージの ID。 */
+  /** event に付く。どの予定か、何を見張っていたか。 */
+  event?: { kind: "schedule" | "watch"; id: string; title: string };
+  /** 司令役か予定が渡した、利用者の発言の写しに付く。元のメッセージの ID。 */
   copiedFrom?: string;
   /** Bot の答えに付く。 */
   answeredBy?: AnsweredBy;
@@ -143,6 +145,62 @@ export type Memory = {
   forgottenAt?: number;
 };
 
+export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+/** 予定の時刻。計算は when.ts。 */
+export type When =
+  /** at は「2027-01-05T09:00」。 */
+  | { repeat: "once"; at: string }
+  | { repeat: "weekly"; days: Day[]; time: string }
+  /** その日のない月は、月の終わりの日。 */
+  | { repeat: "monthly"; day: number; time: string }
+  /** from から数えて、minutes 分ごと。 */
+  | { repeat: "interval"; minutes: number; from: number };
+
+/** 決めた時刻に、Bot を始めること。1 回だけなら同じ会話で、くり返しなら、回ごとに新しい会話で始める。 */
+export type Schedule = {
+  title: string;
+  /** 始めるときに、Bot に頼むこと。 */
+  prompt: string;
+  when: When;
+  /** 頼んだ人の ID（認証を使わない設定では空）。 */
+  owner: string;
+  /** 頼んだ会話と、そのときの利用者の発言。 */
+  threadId: string;
+  messageId: string;
+  /** 始める Bot と、答えるモデル。モデルがなければ、Bot のいつものモデル。 */
+  botId: string;
+  llm?: string;
+  /** off は、利用者が止めている。ended は、終わったか、消した。 */
+  state: "on" | "off" | "ended";
+  /** 次に始める時刻。on でなければ null。 */
+  nextAt: number | null;
+  /** 前に始めた時刻と、その会話。 */
+  lastAt?: number;
+  lastThreadId?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
+/** 会話が、外のもの（PR など）の変化を待っていること。変わったら、その会話の Bot を始める。 */
+export type Watch = {
+  threadId: string;
+  owner: string;
+  /** どの道具のものか（config.yaml の tools の名前）と、その中での名前。 */
+  toolset: string;
+  subject: string;
+  title: string;
+  state: "on" | "ended";
+  /** 道具のプラグインが、前に見たところを覚えておく値。 */
+  cursor?: string;
+  /** Bot を始めた回数。 */
+  wakes: number;
+  nextAt: number | null;
+  startedAt: number;
+  /** 最後に変化があった時刻。 */
+  changedAt: number;
+};
+
 export type LlmCall = {
   threadId: string;
   taskId: string;
@@ -174,11 +232,13 @@ export type Tables = {
   task_steps: TaskStep;
   approvals: ApprovalRequest;
   memories: Memory;
+  schedules: Schedule;
+  watches: Watch;
 };
 
 export type TableName = keyof Tables;
 
-export const TABLE_NAMES: readonly TableName[] = ["channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals", "memories"];
+export const TABLE_NAMES: readonly TableName[] = ["channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals", "memories", "schedules", "watches"];
 
 /**
  * 書き込む記録。版の番号は Redis が付ける。

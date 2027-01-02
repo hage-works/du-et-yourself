@@ -1,7 +1,8 @@
 import { getLogger } from "@logtape/logtape";
 import type { BotConfig, Config } from "./config.ts";
-import { newId } from "./id.ts";
-import { MEMORY_TOOLS } from "./memory.ts";
+import { idFrom, newId } from "./id.ts";
+import { MEMORY_TOOLS, personOf } from "./memory.ts";
+import { SCHEDULE_TOOLS } from "./schedules.ts";
 import type { Approval, PluginTool, Tool, ToolOutput, ToolPlugin, ToolSpec } from "./ports.ts";
 import type { NewRecord, StepState, TaskStep } from "./records.ts";
 import { LostLeaseError, type Claim, type RedisStore } from "./redis/store.ts";
@@ -29,8 +30,8 @@ export const TOOL_INSTRUCTIONS = `道具の使い方:
 - 失敗したら、返ってきた文を読んで原因を直す。していないこと、確かめていないことを、したと書かない。
 - 最後の答えには、何をしたか、どう確かめたか、残っていることを書く。`;
 
-/** 中心が持つ道具の名前（channels.ts と memory.ts）。プラグインの道具には付けられない。 */
-const RESERVED = ["start_thread", "send_to_thread", "stop_thread", "read_thread", "report", ...MEMORY_TOOLS];
+/** 中心が持つ道具の名前（channels.ts、memory.ts、schedules.ts）。プラグインの道具には付けられない。 */
+const RESERVED = ["start_thread", "send_to_thread", "stop_thread", "read_thread", "report", ...MEMORY_TOOLS, ...SCHEDULE_TOOLS];
 
 /** Bot が使える道具 1 つ。approval は、設定を当てた後の扱い。 */
 type BotTool = { tool: PluginTool; approval: Approval; toolset: string };
@@ -92,6 +93,11 @@ export class Toolbox {
 
   find(bot: BotConfig, name: string): BotTool | undefined {
     return this.toolsOf(bot).get(name);
+  }
+
+  /** 会話が待っている相手を見に行く関数。その道具がもうなければ undefined。 */
+  watcher(toolset: string): ToolPlugin["watch"] {
+    return this.plugins.get(toolset)?.watch;
   }
 
   /** 会話が 1 回答え終える直前に呼ぶ。戻り値は、答えに添えて利用者に伝える文。 */
@@ -172,9 +178,9 @@ export class ToolRun {
       return this.close(`1 つの指示で道具を使える回数（${bot.maxSteps} 回）に達しました。道具を使うのをやめ、ここまでにしたことと残っていることを書いて、答えを終えてください。`);
     }
     const mine = own.find((tool) => tool.name === name);
-    const found: Pick<BotTool, "tool" | "approval"> | undefined = mine ? { tool: mine, approval: "run" } : toolbox.find(bot, name);
+    const found: BotTool | undefined = mine ? { tool: mine, approval: "run", toolset: "" } : toolbox.find(bot, name);
     if (!found) return { ok: false, text: `${name} という道具はありません。使えるのは ${[...own, ...toolbox.specs(bot)].map((spec) => spec.name).join("、")} です。` };
-    const { tool, approval } = found;
+    const { tool, approval, toolset } = found;
     const parsed = tool.input.safeParse(raw);
     if (!parsed.success) return { ok: false, text: `${name} に渡した値が正しくないので、動かしていません。\n${describeIssues(parsed.error)}` };
 
@@ -190,7 +196,7 @@ export class ToolRun {
     const value = parsed.data as never;
     if (approval === "run") {
       await store.writeAs(claim, [{ table: "task_steps", id, data: step }]);
-      return execute(store, claim, id, step, tool, value, signal);
+      return execute(store, claim, id, step, { tool, toolset }, value, signal);
     }
 
     const refusal = tool.refuse?.(value) ?? null;
@@ -229,13 +235,15 @@ async function withdrawWaiting(store: RedisStore, threadId: string): Promise<New
 
 /** 道具を動かし、結果を記録して、モデルに渡す長さにして返す。 */
 async function execute(
-  store: RedisStore, claim: Claim, id: string, step: TaskStep, tool: PluginTool, input: never, signal: AbortSignal, approved = false,
+  store: RedisStore, claim: Claim, id: string, step: TaskStep, { tool, toolset }: Pick<BotTool, "tool" | "toolset">, input: never, signal: AbortSignal, approved = false,
 ): Promise<ToolOutput> {
   log.info("道具を使います", { tool: tool.name, stepId: id });
   let output: ToolOutput;
   let state: StepState;
   try {
-    output = await tool.run(input, { threadId: claim.threadId, signal, instructions: () => instructionsIn(store, claim.threadId) });
+    output = await tool.run(input, { threadId: claim.threadId, signal, instructions: () => instructionsIn(store, claim.threadId),
+      watch: (subject, title, on = true) => setWatch(store, claim, toolset, subject, title, on),
+    });
     state = output.ok ? "done" : "failed";
   } catch (error) {
     const reason = signal.aborted ? "利用者が止めました" : error instanceof Error ? error.message : String(error);
@@ -249,6 +257,21 @@ async function execute(
     table: "task_steps", id, data: { ...step, state, output: clip(output.text, OUTPUT_CHARS), finishedAt: Date.now() },
   }]);
   return { ok: output.ok, text: clip(output.text, MODEL_CHARS) };
+}
+
+/** 同じ会話と相手の組は 1 つの記録にする。もう一度始めると、数えた回数も初めに戻る。 */
+async function setWatch(store: RedisStore, claim: Claim, toolset: string, subject: string, title: string, on: boolean): Promise<void> {
+  const id = idFrom(`${claim.threadId}:${toolset}:${subject}`);
+  const known = await store.get("watches", id);
+  if (known?.state === "on" ? on : !on) return;
+  const now = Date.now();
+  const thread = await store.get("threads", claim.threadId);
+  await store.writeAs(claim, [{
+    table: "watches", id,
+    data: on
+      ? { threadId: claim.threadId, owner: personOf(thread?.createdBy), toolset, subject, title, state: "on", wakes: 0, nextAt: now, startedAt: now, changedAt: now }
+      : { ...known!, state: "ended", nextAt: null, changedAt: now },
+  }]);
 }
 
 async function instructionsIn(store: RedisStore, threadId: string): Promise<string[]> {
@@ -276,7 +299,7 @@ export async function carryOut(
       const started: TaskStep = { ...step, state: "running" };
       await store.writeAs(claim, [{ table: "task_steps", id, data: started }]);
       await store.confirmDurable();
-      await execute(store, claim, id, started, found.tool, parsed.data as never, signal, true);
+      await execute(store, claim, id, started, found, parsed.data as never, signal, true);
     }
   } else if (view?.state === "running") {
     const { id, approval: _approval, ...step } = view;

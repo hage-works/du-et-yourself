@@ -126,6 +126,7 @@ summary { padding: 5px 0; cursor: pointer; }
 .asking { color: var(--alert); }
 .started { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; }
 .message.report { padding-left: 12px; border-left: 3px solid var(--accent); }
+.message.event .text { padding: 10px 14px; border: 1px dashed var(--line); border-radius: 10px; }
 .message.report.question, .message.report.blocked { border-left-color: var(--alert); }
 .report-title { font-size: 13px; font-weight: 600; }
 .message.lead .text { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
@@ -175,6 +176,7 @@ summary { padding: 5px 0; cursor: pointer; }
 .memory-page h1 { font-size: 22px; margin-bottom: 4px; }
 .memories { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; max-width: 720px; }
 .memory-page .memories { margin-top: 20px; }
+.memories .paused > p:first-child { color: var(--quiet); }
 .memories h2 { font-size: 15px; }
 .memories ul, .channel-tools .memories ul { padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .memories li { padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; font-size: 15px; }

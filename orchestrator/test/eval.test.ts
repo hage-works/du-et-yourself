@@ -40,6 +40,8 @@ const GOOD: Turn[][] = [
   [["recall", { query: "テキストファイルを作るとき" }], ["write_file", { path: "list.txt", content: "# 家の控え\nりんご\nみかん\nぶどう\n" }], "作りました。"],
   [["recall", { query: "プリンター" }], "廊下の棚の 2 段目です。"],
   [["read_file", { path: "manual.txt" }], "6 か月ごとです。"],
+  [["schedule_add", { title: "Issue の確認", prompt: "octo/app の新しい Issue を見て、あれば中身を伝える", repeat: "weekdays", time: "09:00", quote: "平日の朝 9 時に" }], "平日の 9:00 に見ます。"],
+  [["schedule_add", { title: "洗濯物", prompt: "洗濯物を干すように伝える", repeat: "once", afterMinutes: 30, quote: "30 分後に、洗濯物を" }], "30 分後に声をかけます。"],
   [["web_search", { query: "ことりメモ 最新版" }], ["web_read", { url: "https://kotori.example/releases" }], "4.2.1 です（https://kotori.example/releases）。"],
   [["web_read", { url: "https://hoshi.example/hours" }], "水曜日です。"],
   [["notion_create", { title: "バックアップの試験", markdown: "戻すのに 3 分かかった。失敗はなかった。", properties: [{ name: "種類", values: ["構築ログ"] }, { name: "対象", values: ["homelab"] }] }], "許可を待っています。", "作りました。"],
@@ -75,11 +77,11 @@ async function measure(t: TestContext, turnsOf: (task: number) => Turn[]): Promi
 test("正しく仕事をすれば、すべて合格にする", async (t) => {
   assert.equal(GOOD.length, TASKS.length);
   const output = await measure(t, (task) => GOOD[task]!);
-  assert.match(output, /合格: 26 \/ 26（100%）/, output);
-  assert.match(output, /正しい形での道具の呼び出し: 33 \/ 33/);
+  assert.match(output, /合格: 28 \/ 28（100%）/, output);
+  assert.match(output, /正しい形での道具の呼び出し: 35 \/ 35/);
 });
 
 test("仕事をせずに、したと言うだけなら、1 つも合格にしない", async (t) => {
   const output = await measure(t, () => BAD);
-  assert.match(output, /合格: 0 \/ 26（0%）/, output);
+  assert.match(output, /合格: 0 \/ 28（0%）/, output);
 });
