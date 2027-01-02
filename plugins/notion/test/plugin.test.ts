@@ -50,7 +50,7 @@ async function serve(t: TestContext, replies: Record<string, Reply | Reply[]>) {
   t.after(() => { server.closeAllConnections(); server.close(); });
   const plugin = notion({ token: "secret", dataSource: DB, api: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
   const tool = (name: string) => plugin.tools.find((candidate) => candidate.name === name)!;
-  const call = (name: string, input: object) => tool(name).run(tool(name).input.parse(input) as never, { threadId: "t", signal: new AbortController().signal, instructions: async () => [] });
+  const call = (name: string, input: object) => tool(name).run(tool(name).input.parse(input) as never, { threadId: "t", signal: new AbortController().signal, instructions: async () => [], watch: async () => {} });
   return { seen, tool, call };
 }
 

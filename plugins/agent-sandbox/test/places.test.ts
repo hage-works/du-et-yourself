@@ -45,7 +45,7 @@ async function start(t: TestContext, over: Partial<PlacesOptions> = {}) {
     });
     const call = (name: string, input: object, threadId = ALICE, signal = new AbortController().signal): Promise<ToolOutput> => {
       const tool = plugin.tools.find((candidate) => candidate.name === name)!;
-      return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [] });
+      return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {} });
     };
     const sh = async (command: string, threadId = ALICE) => (await call("shell", { command }, threadId)).text.replace(/^終了コード: 0\n?/, "");
     return { places, plugin, call, sh };
@@ -103,6 +103,17 @@ test("push していないコミットと変更、枝、今いる枝を、別の
   await other.sh("rm -rf app");
   await other.places.settle(ALICE);
   assert.equal(values.has(`sandbox:saved:${ALICE}`), false);
+});
+
+test("clone した直後に、同じ大きさで書き換えた変更も写す", async (t) => {
+  const { sh, places, wipe, cluster } = await start(t);
+  // git は、大きさと秒までの時刻が前と同じファイルを、index がファイルより新しければ、読まずに「変わっていない」とする。
+  await sh(`set -e; while [ "$(date +%N | sed 's/^0*//')" -gt 300000000 ]; do :; done
+    git init -qb main app && cd app && echo 1 > a && git add a && git commit -qm 初め && echo 2 > a && touch -r .git/index a; sleep 1.1`);
+  await places.settle(ALICE);
+  cluster.claims.clear();
+  wipe();
+  assert.equal(await sh("cat app/a"), "2");
 });
 
 test("変更が大きすぎて写せない作業場は、返さずに利用者へ伝える", async (t) => {

@@ -2,8 +2,9 @@ import { getLogger } from "@logtape/logtape";
 import { createClient } from "redis";
 import type { ChannelView, Draft, MessageView, StepView, TextDelta, ThreadState, ThreadView } from "../views.ts";
 import type { SharedState } from "../ports.ts";
-import type { Memory, Message, NewRecord, StoredRecord, TableName, Tables, Thread } from "../records.ts";
+import type { Memory, Message, NewRecord, Schedule, StoredRecord, TableName, Tables, Thread, Watch } from "../records.ts";
 import { keysFor, type Keys } from "./keys.ts";
+import { Search } from "../search.ts";
 import * as scripts from "./scripts.ts";
 
 const log = getLogger(["du-et-yourself", "core", "redis"]);
@@ -29,6 +30,9 @@ export class LostLeaseError extends Error {}
 
 /** 記録を Redis のディスクへ書き終えたことを確かめられなかった。 */
 export class NotDurableError extends Error {}
+
+/** 読んだときの記録の版。その後に変わっていないかを確かめるのに使う。 */
+export type RecordVersion = { table: TableName; id: string; version: string };
 
 export type OutboxEntry = { entryId: string; record: StoredRecord };
 
@@ -67,6 +71,14 @@ function indexOf(record: NewRecord): IndexEntry[] {
     case "memories": {
       const { scope, owner, updatedAt, forgottenAt } = record.data;
       return [{ key: `memories:${scope}:${owner}`, ...(forgottenAt === undefined && { score: updatedAt }) }];
+    }
+    case "schedules": {
+      const { owner, state, createdAt, nextAt } = record.data;
+      return [{ key: `schedules:${owner}`, ...(state !== "ended" && { score: createdAt }) }, { key: "due:schedules", ...(nextAt !== null && { score: nextAt }) }];
+    }
+    case "watches": {
+      const { owner, state, startedAt, nextAt } = record.data;
+      return [{ key: `watches:${owner}`, ...(state !== "ended" && { score: startedAt }) }, { key: "due:watches", ...(nextAt !== null && { score: nextAt }) }];
     }
     case "tasks":
     case "llm_calls":
@@ -136,6 +148,12 @@ export class RedisStore {
     return json ? (JSON.parse(json) as Tables[T]) : null;
   }
 
+  /** 変わっていないことを確かめてから書き直すために、版も一緒に読む。 */
+  async getVersioned<T extends TableName>(table: T, id: string): Promise<(RecordVersion & { data: Tables[T] }) | null> {
+    const [json, version] = await this.client.hmGet(this.keys.record(table, id), ["json", "version"]);
+    return json && version ? { table, id, version, data: JSON.parse(json) as Tables[T] } : null;
+  }
+
   private async getMany<T extends TableName>(table: T, ids: string[]): Promise<{ id: string; data: Tables[T] }[]> {
     const rows = await Promise.all(ids.map(async (id) => ({ id, data: await this.get(table, id) })));
     return rows.filter((row): row is { id: string; data: Tables[T] } => row.data !== null);
@@ -167,34 +185,42 @@ export class RedisStore {
     return this.getMany("memories", await this.client.zRange(this.keys.memories(scope, owner), 0, -1, { REV: true }));
   }
 
+  /** 終わっていない予定を、作った順に返す。 */
+  async listSchedules(owner: string): Promise<{ id: string; data: Schedule }[]> {
+    return this.getMany("schedules", await this.client.zRange(this.keys.schedules(owner), 0, -1));
+  }
+
+  /** 続いている見張りを、始めた順に返す。 */
+  async listWatches(owner: string): Promise<{ id: string; data: Watch }[]> {
+    return this.getMany("watches", await this.client.zRange(this.keys.watches(owner), 0, -1));
+  }
+
   /**
-   * 会話の記録から、言葉（小文字、NFKC）を全部含む発言を、新しい会話から順に探す。
+   * 会話の記録から、言葉（termsOf で分けたもの）を含む発言を、新しい会話から順に探す。
    * timeoutMs で打ち切る。complete が偽なら、古い会話を見ていない。
    */
   async searchMessages(
-    words: string[], limit: number, accept: (id: string, thread: Thread) => boolean, timeoutMs: number, signal: AbortSignal,
-  ): Promise<{ hits: { threadId: string; thread: Thread; message: Message }[]; complete: boolean }> {
+    terms: string[], limit: number, accept: (id: string, thread: Thread) => boolean, timeoutMs: number, signal: AbortSignal,
+  ): Promise<{ hits: { threadId: string; thread: Thread; message: Message }[]; partial: boolean; complete: boolean }> {
     const deadline = Date.now() + timeoutMs;
-    const hits: { threadId: string; thread: Thread; message: Message }[] = [];
-    for (let from = 0; words.length > 0; from += SEARCH_THREADS) {
+    const search = new Search<{ threadId: string; thread: Thread; message: Message }>(terms, limit);
+    const results = (complete: boolean) => { const { items: hits, partial } = search.results(); return { hits, partial, complete }; };
+    for (let from = 0; terms.length > 0; from += SEARCH_THREADS) {
       const ids = await this.client.zRange(this.keys.threads, from, from + SEARCH_THREADS - 1, { REV: true });
       if (ids.length === 0) break;
       const threads = (await this.getMany("threads", ids)).filter(({ id, data }) => accept(id, data));
       for (const { id: threadId, data: thread } of threads) {
         signal.throwIfAborted();
-        if (Date.now() > deadline) return { hits, complete: false };
+        if (Date.now() > deadline) return results(false);
         const messages = (await this.listMessages(threadId)).map(({ data }) => data)
           // 司令役が渡した写しと、許可への返事は、元の発言と同じか、探す中身がない。
           .filter(({ role, copiedFrom }) => copiedFrom === undefined && (role === "user" || role === "bot" || role === "report"));
         for (const message of messages.toReversed()) {
-          const text = message.text.normalize("NFKC").toLowerCase();
-          if (!words.every((word) => text.includes(word))) continue;
-          hits.push({ threadId, thread, message });
-          if (hits.length >= limit) return { hits, complete: true };
+          if (search.add(message.text, { threadId, thread, message })) return results(true);
         }
       }
     }
-    return { hits, complete: true };
+    return results(true);
   }
 
   /** 道具を使ったことを、使い始めた順に返す。 */
@@ -240,10 +266,13 @@ export class RedisStore {
    * 指示を記録し、会話を列に並べる。同じ ID の指示なら "duplicate" を返し、何もしない。
    * records に会話を含めると、会話も作る。同じ ID の会話がすでにあれば "conflict" を返し、何もしない。
    * answering に許可の ID を渡すと、その許可がまだ待っているときだけ受け付ける。待っていなければ "conflict"。
+   * unchanged に渡した記録が、その版から変わっていても "conflict"。
    */
-  async submit(threadId: string, messageId: string, records: NewRecord[], answering = ""): Promise<"accepted" | "duplicate" | "conflict"> {
+  async submit(
+    threadId: string, messageId: string, records: NewRecord[], answering = "", unchanged?: RecordVersion,
+  ): Promise<"accepted" | "duplicate" | "conflict"> {
     const create = records.some((record) => record.table === "threads") ? 1 : 0;
-    const reply = await this.script(scripts.SUBMIT, this.keys.prefix, threadId, messageId, encode(records), create, answering);
+    const reply = await this.script(scripts.SUBMIT, this.keys.prefix, threadId, messageId, encode(records), create, answering, unchanged ? `${unchanged.table}:${unchanged.id}` : "", unchanged?.version ?? "");
     return reply === 1 ? "accepted" : reply === 0 ? "duplicate" : "conflict";
   }
 
@@ -294,6 +323,17 @@ export class RedisStore {
   /** タスクを持っていない Pod が書く。ほかの Pod が同時に書くことのない記録だけに使う。 */
   async write(records: NewRecord[]): Promise<void> {
     if (records.length > 0) await this.script(scripts.WRITE, this.keys.prefix, encode(records));
+  }
+
+  /** その記録が、読んだときの版のままなら書く。変わっていたら、何もせず false。 */
+  async writeIf({ table, id, version }: RecordVersion, records: NewRecord[]): Promise<boolean> {
+    return (await this.script(scripts.WRITE_IF, this.keys.prefix, `${table}:${id}`, version, encode(records))) === 1;
+  }
+
+  /** 時刻の来た予定か見張りを 1 つ取る。againMs の間は、どの Pod も同じものを取らない。 */
+  async takeDue<T extends "schedules" | "watches">(table: T, againMs: number): Promise<(RecordVersion & { data: Tables[T] }) | null> {
+    const reply = (await this.script(scripts.TAKE_DUE, this.keys.prefix, table, againMs)) as [string, string, string] | null;
+    return reply && { table, id: reply[0], version: reply[1], data: JSON.parse(reply[2]) as Tables[T] };
   }
 
   async writeAs(claim: Claim, records: NewRecord[]): Promise<void> {

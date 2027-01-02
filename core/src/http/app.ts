@@ -4,12 +4,14 @@ import type { AuthPlugin, ModelPlugin } from "../ports.ts";
 import { readQuotas } from "../quotas.ts";
 import { ID_PATTERN, newId } from "../id.ts";
 import { forgotten, looksSecret, MAX_MEMORY_TEXT, MAX_MEMORY_TOPIC, personOf, tooLong } from "../memory.ts";
-import type { ApprovalRequest, Channel, Memory, Message, ModelChoice, NewRecord, TaskStep, Thread, User } from "../records.ts";
+import type { ApprovalRequest, Channel, Memory, Message, ModelChoice, NewRecord, Schedule, TaskStep, Thread, User, Watch } from "../records.ts";
 import type { ModelCatalog } from "../models.ts";
 import { today } from "../time.ts";
-import type { BotView, ChannelView, MemoryView, Status, ThreadDetail, ThreadView } from "../views.ts";
-import { NotDurableError, type RedisStore } from "../redis/store.ts";
+import type { BotView, ChannelView, MemoryView, ScheduleView, Status, ThreadDetail, ThreadView, WatchView } from "../views.ts";
+import { NotDurableError, type RecordVersion, type RedisStore } from "../redis/store.ts";
 import { newChannel } from "../channels.ts";
+import { cancelled } from "../schedules.ts";
+import { describeWhen, nextAfter } from "../when.ts";
 import { stopThread } from "../stop.ts";
 import { changesResponse } from "./changes.ts";
 import type { Site } from "./site.ts";
@@ -113,6 +115,8 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
       if (resource === "channels" && method === "POST") return json(await createChannel(await body(request), user), 201);
       if (resource === "memories" && method === "GET") return json(await memories(url.searchParams.get("channel"), user));
       if (resource === "memories" && method === "POST") return json(await remember(await body(request), user), 201);
+      if (resource === "schedules" && method === "GET") return json((await store.listSchedules(personOf(user))).map(scheduleView));
+      if (resource === "watches" && method === "GET") return json((await store.listWatches(personOf(user))).map(({ id, data }): WatchView => ({ id, ...data })));
     } else if (resource === "channels") {
       const channel = ID_PATTERN.test(id) ? await store.get("channels", id) : null;
       if (!channel) throw new HttpError(404, "チャンネルが見つかりません");
@@ -131,6 +135,12 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
       if (!memory || memory.forgottenAt !== undefined || (memory.scope === "person" && memory.owner !== personOf(user))) throw new HttpError(404, "覚えていることが見つかりません");
       if (action === undefined && method === "POST") return json(await changeMemory(id, memory, await body(request)));
       if (action === "forget" && method === "POST") return json(await forget(id, memory));
+    } else if (resource === "schedules" || resource === "watches") {
+      const found = ID_PATTERN.test(id) ? await store.getVersioned(resource, id) : null;
+      if (!found || found.data.state === "ended" || found.data.owner !== personOf(user)) throw new HttpError(404, "予定か見張りが見つかりません。もう終わったのかもしれません");
+      if (method === "POST" && action !== undefined) {
+        return json(found.table === "schedules" ? await changeSchedule(found as RecordVersion & { data: Schedule }, action) : await endWatch(found as RecordVersion & { data: Watch }, action));
+      }
     } else if (resource === "steps") {
       if (!ID_PATTERN.test(id)) throw new HttpError(404, "見つかりません");
       if (action === "output" && method === "GET") return json({ output: await store.stepOutput(id) });
@@ -269,6 +279,43 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     return { id };
   }
 
+  /** その間に時刻が来て始まっていたら、上書きせずに断る。 */
+  async function saveIfUnchanged(before: RecordVersion, record: NewRecord): Promise<void> {
+    if (!(await store.writeIf(before, [record]))) throw new HttpError(409, "ちょうど変わったところでした。もう一度押してください");
+    await store.confirmDurable();
+  }
+
+  async function changeSchedule(before: RecordVersion & { data: Schedule }, action: string): Promise<ScheduleView | { id: string }> {
+    const { id, data } = before;
+    if (action === "delete") {
+      await saveIfUnchanged(before, cancelled({ id, data }));
+      return { id };
+    }
+    const now = Date.now();
+    let next: Pick<Schedule, "state" | "nextAt">;
+    if (action === "pause") next = { state: "off", nextAt: null };
+    else if (action === "resume") {
+      const nextAt = nextAfter(data.when, now);
+      if (nextAt === null) throw new HttpError(409, "始める時刻が過ぎています。会話の中で、時刻を変えるように頼んでください");
+      next = { state: "on", nextAt };
+    } else if (action === "run") {
+      if (data.state === "off") throw new HttpError(409, "止めている予定です。また動かしてから始めてください");
+      const [last] = data.lastThreadId === undefined ? [] : await store.viewThreads([data.lastThreadId]);
+      if (last !== undefined && last.state !== "idle") throw new HttpError(409, "前の回が、まだ終わっていません");
+      next = { state: "on", nextAt: now };
+    } else throw new HttpError(404, "見つかりません");
+    const changed: Schedule = { ...data, ...next, updatedAt: now };
+    await saveIfUnchanged(before, { table: "schedules", id, data: changed });
+    return scheduleView({ id, data: changed });
+  }
+
+  async function endWatch(before: RecordVersion & { data: Watch }, action: string) {
+    const { id, data } = before;
+    if (action !== "delete") throw new HttpError(404, "見つかりません");
+    await saveIfUnchanged(before, { table: "watches", id, data: { ...data, state: "ended", nextAt: null, changedAt: Date.now() } });
+    return { id };
+  }
+
   /** 最初の指示と一緒に会話を作る。ここより後に会話の記録を書くのは、タスクを取った Pod だけ。 */
   async function createThread(input: Record<string, unknown>, user: User | null, inChannel?: { channelId: string; botId: string }) {
     const bot = config.bots.find((candidate) => candidate.id === (inChannel?.botId ?? input.botId));
@@ -354,6 +401,8 @@ export function createApp({ store, config, allowedHosts, auth, models, maxMemory
     return (await store.viewThreads([threadId]))[0];
   }
 }
+
+const scheduleView = ({ id, data }: { id: string; data: Schedule }): ScheduleView => ({ id, ...data, whenText: describeWhen(data.when) });
 
 function titleOf(text: string): string {
   // 絵文字などの途中で切らないように、文字ごとに分けて数える。

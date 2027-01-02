@@ -7,7 +7,9 @@ import { channelGuide, channelTools, type Reporting } from "@du-et-yourself/core
 import { newId } from "@du-et-yourself/core/id";
 import { memoriesFor, memoryContext, memoryGuide, memoryTools, type StoredMemory } from "@du-et-yourself/core/memory";
 import { systemPromptOf } from "@du-et-yourself/core/prompt";
-import type { Channel, Message, NewRecord, Thread } from "@du-et-yourself/core/records";
+import { scheduleGuide, scheduleTools } from "@du-et-yourself/core/schedules";
+import { Search } from "@du-et-yourself/core/search";
+import type { Channel, Message, NewRecord, Schedule, Thread } from "@du-et-yourself/core/records";
 import type { Claim, RedisStore } from "@du-et-yourself/core/redis/store";
 import { carryOut, Toolbox, ToolRun } from "@du-et-yourself/core/tools";
 import type { StepView } from "@du-et-yourself/core/views";
@@ -54,13 +56,16 @@ function memoryStore() {
     get: async (table: string, id: string) => tables.get(`${table}:${id}`) ?? null,
     listMemories: async (scope: string, owner: string) => (rows("memories") as StoredMemory[])
       .filter(({ data }) => data.scope === scope && data.owner === owner && data.forgottenAt === undefined).toReversed(),
-    searchMessages: async (words: string[], limit: number, accept: (id: string, thread: Thread) => boolean) => ({
-      hits: (rows("messages") as { id: string; data: Message }[]).toReversed().flatMap(({ data: message }) => {
+    searchMessages: async (terms: string[], limit: number, accept: (id: string, thread: Thread) => boolean) => {
+      const search = new Search<{ threadId: string; thread: Thread; message: Message }>(terms, limit);
+      for (const { data: message } of (rows("messages") as { id: string; data: Message }[]).toReversed()) {
         const thread = tables.get(`threads:${message.threadId}`) as Thread;
-        return accept(message.threadId, thread) && words.every((word) => message.text.normalize("NFKC").toLowerCase().includes(word)) ? [{ threadId: message.threadId, thread, message }] : [];
-      }).slice(0, limit),
-      complete: true,
-    }),
+        if (accept(message.threadId, thread)) search.add(message.text, { threadId: message.threadId, thread, message });
+      }
+      const { items: hits, partial } = search.results();
+      return { hits, partial, complete: true };
+    },
+    listSchedules: async (owner: string) => (rows("schedules") as { id: string; data: Schedule }[]).filter(({ data }) => data.owner === owner && data.state !== "ended"),
     saveStepOutput: async (id: string, text: string) => void outputs.set(id, text),
     stepOutput: async (id: string) => outputs.get(id) ?? null,
     waitingStep: async () => (await viewSteps(ids())).find((step) => step.approval?.state === "waiting") ?? null,
@@ -128,9 +133,10 @@ async function runTask(task: EvalTask): Promise<Result> {
     const own = [
       ...(context ? channelTools({ store, claim, config: home.config, bot, context, messages, reporting }) : []),
       ...memoryTools({ store, claim, config: home.config, bot, context: memory, messages }),
+      ...scheduleTools({ store, claim, config: home.config, bot, context: memory, messages }),
     ];
     const systemPrompt = systemPromptOf({
-      bot, tools: toolbox.guide(bot), memory: memoryGuide(await memoriesFor(store, bot, memory)), channel: context ? await channelGuide(store, context) : null,
+      bot, tools: toolbox.guide(bot), schedules: scheduleGuide(), memory: memoryGuide(await memoriesFor(store, bot, memory)), channel: context ? await channelGuide(store, context) : null,
     });
 
     const ask = async (prompt: string, resume?: ModelRequest["resume"]) => {
@@ -167,6 +173,7 @@ async function runTask(task: EvalTask): Promise<Result> {
         .filter(({ id }) => before.has(id) && id !== claim.threadId && past.every((record) => record.table !== "messages" || record.data.threadId !== id) && rows("messages").some(({ data }) => (data as Message).threadId === id))
         .map(({ data }) => data.title),
       memories: (rows("memories") as StoredMemory[]).map(({ data }) => data).filter(({ forgottenAt }) => forgottenAt === undefined),
+      schedules: (await store.listSchedules("")).map(({ data }) => data),
       pages: services.pages,
     };
     const reason = task.judge(outcome);

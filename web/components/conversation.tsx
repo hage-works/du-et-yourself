@@ -200,15 +200,15 @@ function unansweredText(recorded: MessageView[]): string | null {
   if (recorded.at(-1)?.role !== "notice") return null;
   const { taskId } = recorded.at(-1)!;
   // 司令役の説明とスレッドの報告は、答えではない。
-  const before = recorded.findLastIndex(({ role, taskId: answered }) => !["user", "lead", "report"].includes(role) && answered !== taskId);
+  const before = recorded.findLastIndex(({ role, taskId: answered }) => !["user", "lead", "report", "event"].includes(role) && answered !== taskId);
   const asked = recorded.slice(before + 1);
   const texts = asked.filter((message) => message.role === "user").map((message) => message.text);
   if (texts.length > 0) return texts.join("\n\n");
-  return asked.some((message) => message.role === "lead") ? "続けてください。" : null;
+  return asked.some(({ role }) => role === "lead" || role === "event") ? "続けてください。" : null;
 }
 
-/** 司令役が選んだモデルも、選び直すまでは続けて使う。 */
-const asPerson = (choice: ModelChoice | undefined): ModelChoice | undefined => (choice?.by === "lead" ? { by: "person", llm: choice.llm } : choice);
+/** 司令役や予定が選んだモデルも、選び直すまでは続けて使う。 */
+const asPerson = (choice: ModelChoice | undefined): ModelChoice | undefined => (choice?.by === "lead" || choice?.by === "schedule" ? { by: "person", llm: choice.llm } : choice);
 
 /** チャンネルで起きたスレッド。 */
 function StartedThread({ thread }: { thread: ThreadView }) {
@@ -221,13 +221,22 @@ function StartedThread({ thread }: { thread: ThreadView }) {
 }
 
 function Message({ message, botName }: { message: MessageView; botName: string }) {
-  const { role, text, createdAt, author, answeredBy, report, copiedFrom } = message;
+  const { role, text, createdAt, author, answeredBy, report, event, copiedFrom } = message;
   if (report) {
     return (
       <li className={`message report ${report.kind}`}>
         <p className="report-title"><Link href={`/chat/${report.threadId}`} prefetch={false}>{report.title}</Link>: {REPORT_LABELS[report.kind]}</p>
         <Markdown text={text} />
         <span className="meta">{timeOf(createdAt)}</span>
+      </li>
+    );
+  }
+  if (event) {
+    return (
+      <li className="message event">
+        <p className="report-title">{event.kind === "schedule" ? "予定" : "見張り"}: {event.title}</p>
+        <p className="text">{text}</p>
+        <span className="meta">{timeOf(createdAt)}・<Link href="/schedule" prefetch={false}>予定を見る</Link></span>
       </li>
     );
   }
@@ -240,7 +249,7 @@ function Message({ message, botName }: { message: MessageView; botName: string }
         {answeredBy && `${answeredBy.llm}${answeredBy.chosenBy === "ai" ? "（AI が選択）" : ""}・`}
         {author && `${author.name}・`}
         {timeOf(createdAt)}
-        {role === "user" && (copiedFrom ? "・チャンネルから" : "・記録済み")}
+        {role === "user" && (copiedFrom ? "・頼んだときの言葉" : "・記録済み")}
         {answeredBy?.reason && <span className="reason">選んだ理由: {answeredBy.reason}</span>}
       </span>
     </li>

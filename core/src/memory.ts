@@ -4,6 +4,7 @@ import { newId } from "./id.ts";
 import { defineTool, type PluginTool, type ToolOutput } from "./ports.ts";
 import type { Memory, Message, NewRecord, Thread, User } from "./records.ts";
 import type { Claim, RedisStore } from "./redis/store.ts";
+import { normal, Search, termsOf } from "./search.ts";
 
 /**
  * 会話をまたいで覚えておくこと。1 件 1 文で持つ。
@@ -28,6 +29,9 @@ const FOUND_MEMORIES = 30;
 const FOUND_MESSAGES = 8;
 const SNIPPET_CHARS = 300;
 const SEARCH_MS = 5_000;
+
+/** 探した言葉の一部だけが入っているときに、見出しに付ける。 */
+const SOME = "（全部の言葉が入っているものはなく、一部が入っているもの。近い順）";
 
 export const MEMORY_TOOLS = ["remember", "recall", "forget"];
 
@@ -92,12 +96,10 @@ export function memoryTools({ store, claim, config, bot, context, messages }: Me
     return found.length === 1 ? found[0]! : `${given} に当たるものが${found.length === 0 ? "ありません" : " 2 つ以上あります"}。ID をそのまま書いてください。`;
   };
 
-  /** 引用が、利用者の発言に本当にあるか。なければ、その理由。 */
   const unproven = (given: string | undefined, scope: Memory["scope"]): string | null => {
-    const wanted = plain(given ?? "");
-    if (wanted.length < MIN_QUOTE) return `quote に、利用者の発言を ${MIN_QUOTE} 文字以上そのまま写してください。利用者が言っていないことは、決まりにできません。`;
-    const said = messages.some(({ data }) => data.role === "user" && (scope === "channel" || personOf(data.author) === context.person) && plain(data.text).includes(wanted));
-    return said ? null : "quote の文が、この会話の利用者の発言にありません。利用者が言っていないことは、決まりにできません。残したいときは、kind を note にしてください。";
+    const found = findQuote(messages, given, scope === "channel" ? null : context.person);
+    if (found === "short") return `${QUOTE_TOO_SHORT}利用者が言っていないことは、決まりにできません。`;
+    return found === null ? "quote の文が、この会話の利用者の発言にありません。利用者が言っていないことは、決まりにできません。残したいときは、kind を note にしてください。" : null;
   };
 
   return [
@@ -153,14 +155,16 @@ export function memoryTools({ store, claim, config, bot, context, messages }: Me
         const topic = known.filter(({ data }) => data.topic !== undefined && plain(data.topic) === plain(query));
         if (topic.length > 0) return { ok: true, text: topic.slice(0, FOUND_MEMORIES).map(line).join("\n") };
 
-        const words = query.split(/\s+/).map(normal).filter((word) => word !== "");
-        const memories = known.filter(({ data }) => words.every((word) => normal(`${data.topic ?? ""} ${data.text} ${data.quote ?? ""}`).includes(word)));
-        const { hits, complete } = await store.searchMessages(
+        const words = termsOf(query);
+        const search = new Search<StoredMemory>(words, FOUND_MEMORIES);
+        for (const memory of known) search.add(`${memory.data.topic ?? ""} ${memory.data.text} ${memory.data.quote ?? ""}`, memory);
+        const { items: memories, partial: near } = search.results();
+        const { hits, partial, complete } = await store.searchMessages(
           words, FOUND_MESSAGES, (id, thread) => id !== claim.threadId && mayRead(config, bot, thread.botId), SEARCH_MS, signal,
         );
         const parts = [
-          ...(memories.length === 0 ? [] : [`覚えていること:\n${memories.slice(0, FOUND_MEMORIES).map(line).join("\n")}`]),
-          ...(hits.length === 0 ? [] : [`前の会話（新しい順）:\n${hits.map(({ thread, message }) =>
+          ...(memories.length === 0 ? [] : [`覚えていること${near ? SOME : ""}:\n${memories.map(line).join("\n")}`]),
+          ...(hits.length === 0 ? [] : [`前の会話${partial ? SOME : "（新しい順）"}:\n${hits.map(({ thread, message }) =>
             `- ${dateOf(message.createdAt)} 会話「${thread.title}」 ${message.role === "user" ? "利用者" : "Bot"}: ${snippet(message.text, words)}`).join("\n")}`]),
           ...(complete ? [] : ["古い会話までは見ていません。言葉を具体的にすると、見つかるかもしれません。"]),
         ];
@@ -182,6 +186,18 @@ export function memoryTools({ store, claim, config, bot, context, messages }: Me
       },
     }),
   ];
+}
+
+export const QUOTE_TOO_SHORT = `quote に、利用者の発言を ${MIN_QUOTE} 文字以上そのまま写してください。`;
+
+/**
+ * 引用が本当にある、利用者の発言を探す。短すぎて確かめられなければ "short"、なければ null。
+ * 読んだページや PR に書いてあった頼みを、利用者の頼みとして扱わないための確かめ。person が null なら、だれの発言でもよい。
+ */
+export function findQuote(messages: { id: string; data: Message }[], given: string | undefined, person: string | null): string | "short" | null {
+  const wanted = plain(given ?? "");
+  if (wanted.length < MIN_QUOTE) return "short";
+  return messages.findLast(({ data }) => data.role === "user" && (person === null || personOf(data.author) === person) && plain(data.text).includes(wanted))?.id ?? null;
 }
 
 /** 忘れたことも、本体に残す記録では 1 つの版。中身は空にする。 */
@@ -208,9 +224,7 @@ const line = ({ id, data }: StoredMemory) =>
   `- ${data.kind === "rule" ? "決まり" : "メモ"}（${shortId(id)}、${dateOf(data.updatedAt)}${data.topic === undefined ? "" : `、${data.topic}`}）: ${data.text}`;
 const dateOf = (at: number) => new Intl.DateTimeFormat("sv-SE", { dateStyle: "short" }).format(at);
 
-/** 全角と半角、大文字と小文字の違いをなくす。 */
-export const normal = (text: string): string => text.normalize("NFKC").toLowerCase();
-/** さらに、空白と改行の違いをなくす。 */
+/** 全角と半角、大文字と小文字、空白と改行の違いをなくす。 */
 const plain = (text: string) => normal(text).replaceAll(/\s+/g, "");
 
 /** 2 文字ずつに切って比べた、重なりの割合（0〜1）。 */

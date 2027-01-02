@@ -24,7 +24,7 @@ after(() => stop());
 
 function call(name: string, input: object, threadId = "t1", signal = new AbortController().signal, plugin = desk): Promise<ToolOutput> {
   const tool = plugin.tools.find((candidate) => candidate.name === name)!;
-  return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [] });
+  return tool.run(tool.input.parse(input) as never, { threadId, signal, instructions: async () => [], watch: async () => {} });
 }
 
 test("会話ごとの作業フォルダーでコマンドを動かし、終了コードと出力を返す", async () => {

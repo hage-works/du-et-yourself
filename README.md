@@ -15,7 +15,7 @@ Everything lives in this repository, managed with pnpm workspaces.
 | `plugins/llama-server/` | Model plugin: a local model, through llama.cpp's llama-server |
 | `plugins/ssh/` | Tool plugin: a shell and files on a machine reached over SSH |
 | `plugins/agent-sandbox/` | Tool plugin: the same shell and files, on a Kubernetes Pod borrowed for each conversation |
-| `plugins/github/` | Tool plugin: reads GitHub and opens pull requests |
+| `plugins/github/` | Tool plugin: reads GitHub, opens pull requests, and watches them |
 | `plugins/notion/` | Tool plugin: reads Notion, adds pages to one data source, and edits pages |
 | `plugins/tavily/` | Tool plugin: web search and page reading, for models whose provider has neither |
 | `plugins/sheets/` | Backing store plugin: Google Sheets |

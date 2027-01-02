@@ -33,6 +33,27 @@ export type ToolContext = {
   signal: AbortSignal;
   /** この会話で、利用者が書いた指示（スレッドでは、司令役からの説明も）。モデルが作った値か、渡された値かを見分けるときに使う。 */
   instructions(): Promise<string[]>;
+  /** この会話が、その相手（プラグインの中での名前）の変化を待つようにする。on が偽ならやめる。見に行くのは、プラグインの watch。 */
+  watch(subject: string, title: string, on?: boolean): Promise<void>;
+};
+
+export type WatchRequest = {
+  subject: string;
+  /** 前に返した値。初めてならない。 */
+  cursor?: string;
+  /** 見張りを始めた時刻。 */
+  startedAt: number;
+  signal: AbortSignal;
+};
+
+/** cursor が前と同じなら、何も変わっていない。over があれば、もう変わらないので見張りをやめる。その文を会話に残す。 */
+export type WatchResult = {
+  cursor: string;
+  /** Bot を始めるほどの変化。Bot に渡す文。 */
+  wake?: string;
+  /** Bot を始めずに、会話に残すだけの変化。 */
+  note?: string;
+  over?: string;
 };
 
 /** 道具のプラグインが持つ、1 つの道具。defineTool で作る。 */
@@ -75,6 +96,8 @@ export type ToolPlugin = {
   guide?: string;
   /** 会話が 1 回答え終える直前に呼ぶ。途中の状態を残すなど。利用者に伝えることがあれば、その文を返す。 */
   settle?(threadId: string): Promise<string | null>;
+  /** 会話が待っている相手を見に行く。道具が context.watch を呼んだものについて、くり返し呼ばれる。見られなければ例外を投げる。 */
+  watch?(request: WatchRequest): Promise<WatchResult>;
   /** Orchestrator が動いている間、裏で続けることを始める。戻り値を呼ぶとやめる。どの Pod でも動く。 */
   start?(): () => Promise<void>;
 };

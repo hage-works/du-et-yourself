@@ -5,6 +5,7 @@ import { Flusher, restoreIfEmpty } from "@du-et-yourself/core/flusher";
 import type { PluginContext } from "@du-et-yourself/core/ports";
 import { ModelCatalog } from "@du-et-yourself/core/models";
 import { checkTimeZone } from "@du-et-yourself/core/time";
+import { Rounds } from "@du-et-yourself/core/rounds";
 import { Toolbox } from "@du-et-yourself/core/tools";
 import { Worker } from "@du-et-yourself/core/worker";
 import { createApp } from "@du-et-yourself/core/http/app";
@@ -55,6 +56,7 @@ const plugins = createModels(config, context);
 const toolbox = new Toolbox(config, createTools(config, context));
 const models = new ModelCatalog(store, config, plugins, toolbox.standIns());
 const worker = new Worker(store, config, plugins, {}, models, toolbox);
+const rounds = new Rounds(store, config, toolbox);
 const flusher = backing && new Flusher(store, backing);
 const siteDirectory = process.env.SITE_DIR;
 const handle = createApp({
@@ -70,6 +72,7 @@ const handle = createApp({
 const server = createNodeServer(handle);
 
 await worker.start();
+rounds.start();
 flusher?.start();
 server.listen(port, () => log.info("Orchestrator を始めました", { port, timeZone: Temporal.Now.timeZoneId() }));
 
@@ -80,6 +83,7 @@ async function shutdown(): Promise<void> {
   log.info("止める合図を受けました。途中のタスクを終えてから終わります");
   server.close();
   server.closeAllConnections();
+  await rounds.stop();
   await worker.drain();
   await flusher?.stop();
   await store.close();

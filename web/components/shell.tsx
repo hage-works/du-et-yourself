@@ -109,6 +109,7 @@ function Sidebar({ pathname, status }: { pathname: string; status: Status | null
         </section>
         <ul className="threads">
           <Item href="/memory" pathname={pathname} title="覚えていること">どの会話でも使うこと</Item>
+          <Item href="/schedule" pathname={pathname} title="予定">決めた時刻に始めることと、見張っているもの</Item>
         </ul>
       </div>
       {status && <StatusPanel status={status} />}

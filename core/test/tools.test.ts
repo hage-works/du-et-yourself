@@ -85,8 +85,8 @@ test("モデルが呼んだ道具を動かし、結果を返し、使ったこ�
   const thread = await say(store, "x");
   await until("答え", idle(store, thread));
 
-  assert.deepEqual(seen?.functions.map((spec) => spec.name), ["remember", "recall", "forget", "look", "send"]);
-  assert.match(seen?.systemPrompt ?? "", /^test\n\n道具の使い方[^]*机の使い方\n\n覚えておくことの扱い/);
+  assert.deepEqual(seen?.functions.map((spec) => spec.name), ["remember", "recall", "forget", "schedule_add", "schedule_list", "schedule_cancel", "look", "send"]);
+  assert.match(seen?.systemPrompt ?? "", /^test\n\n道具の使い方[^]*机の使い方\n\n予定の扱い:[^]*\n\n覚えておくことの扱い/);
   const [a, b, wrong, unknown] = outputs;
   assert.ok(a?.ok && a.text.length === 12_000 && /文字を省略/.test(a.text));
   assert.equal(b?.ok, false);
@@ -316,7 +316,7 @@ test("設定で、許可の要り方を道具ごとに変えられる。知ら�
   }, desk(), {}, conf({ look: "off", send: "run" }));
   const thread = await say(store, "x");
   await until("答え", idle(store, thread));
-  assert.deepEqual(outputs, ["remember,recall,forget,send", "送った: 手紙"]);
+  assert.deepEqual(outputs, ["remember,recall,forget,schedule_add,schedule_list,schedule_cancel,send", "送った: 手紙"]);
   assert.throws(() => new Toolbox(conf({ throw: "run" }), new Map([["desk", desk()]])), ConfigError);
   assert.throws(() => new Toolbox(config, new Map()), ConfigError);
 });

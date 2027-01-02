@@ -182,7 +182,7 @@ function leadTools({ store, claim, config, bot, context: { id: channelId, channe
 const refused = (text: string): ToolOutput => ({ ok: false, text });
 
 const SPEAKERS: Record<Message["role"], string> = {
-  user: "利用者", bot: "スレッド", notice: "お知らせ", decision: "許可への返事", lead: "司令役", report: "報告",
+  user: "利用者", bot: "スレッド", notice: "お知らせ", decision: "許可への返事", lead: "司令役", report: "報告", event: "予定と見張り",
 };
 
 /** 画面とモデルに見せる、スレッドの短い ID。 */
