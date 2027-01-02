@@ -73,8 +73,13 @@ apiVersion: v1
 kind: Pod
 metadata: { name: llm, labels: { app: llm } }
 spec:
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
   containers:
-    - { name: llm, image: "du-et-yourself-test:1", command: [node, /llm/llm.ts], volumeMounts: [{ name: llm, mountPath: /llm }] }
+    - name: llm
+      image: du-et-yourself-test:1
+      command: [node, /llm/llm.ts]
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      volumeMounts: [{ name: llm, mountPath: /llm }]
   volumes: [{ name: llm, configMap: { name: llm } }]
 ---
 apiVersion: v1

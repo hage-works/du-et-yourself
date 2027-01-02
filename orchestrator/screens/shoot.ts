@@ -10,6 +10,7 @@ import { ModelCatalog } from "@du-et-yourself/core/models";
 import type { ModelPlugin } from "@du-et-yourself/core/ports";
 import { RedisStore } from "@du-et-yourself/core/redis/store";
 import { Chrome } from "./chrome.ts";
+import { faults } from "./faults.ts";
 import { config, seed } from "./seed.ts";
 
 /**
@@ -65,14 +66,7 @@ try {
         if (then) await chrome.evaluate(then);
         await new Promise((resolve) => setTimeout(resolve, 300));
         await writeFile(join(folder, `${size}-${name}${scheme === "dark" ? "-dark" : ""}.png`), await chrome.capture());
-        // 横にはみ出す部品は、画像で見落としやすいので、ここでも確かめる。
-        const wide = await chrome.evaluate(`[...document.querySelectorAll("body *")].filter((e) => {
-          const { right, width } = e.getBoundingClientRect();
-          if (width === 0 || right <= innerWidth + 1) return false;
-          for (let p = e.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflowX !== "visible") return false;
-          return true;
-        }).map((e) => e.tagName + "." + e.className).slice(0, 5).join(", ")`);
-        if (wide) problems.push(`${size} ${name}: 横にはみ出しています: ${wide}`);
+        for (const fault of await chrome.evaluate(`(${faults})()`) as string[]) problems.push(`${size} ${scheme} ${name}: ${fault}`);
       }
     }
   }
@@ -83,4 +77,4 @@ try {
   server.closeAllConnections();
   await store.close();
 }
-if (problems.length > 0) throw new Error(problems.join("\n"));
+if (problems.length > 0) throw new Error(`画面に直すところがあります\n${problems.join("\n")}`);
