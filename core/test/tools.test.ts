@@ -388,3 +388,42 @@ test("道具の後片付けは、答えを書く前に 1 回だけ行い、伝�
   await worker.drain();
   assert.deepEqual(events, ["片付け running", "片付け running", "終わり"]);
 });
+
+test("提供元が同じ働きの道具を備えたモデルには、代わりの道具を渡さない", async (t) => {
+  const conf: Config = {
+    ...config,
+    tools: { ...config.tools, finder: { plugin: "finder", approval: {}, settings: {} } },
+    bots: [{ ...config.bots[0]!, tools: ["web"], toolsets: ["desk", "finder"] }],
+  };
+  const finder: ToolPlugin = {
+    name: "finder", standsInFor: "web", guide: "探し方",
+    tools: [defineTool({
+      name: "find", description: "探す", input: object({}), approval: "run",
+      run: async (_, { instructions }) => ({ ok: true, text: (await instructions()).join("/") }),
+    })],
+  };
+  const toolbox = new Toolbox(conf, new Map([["desk", desk()], ["finder", finder]]));
+  for (const native of [true, false]) {
+    const store = await connect(t);
+    let seen: ModelRequest | undefined;
+    let found = "";
+    const plugins = model(async (request) => {
+      seen = request;
+      found = (await request.callTool("find", {})).text;
+      return answer("答え");
+    });
+    const main = plugins.get(conf.bots[0]!.llm)!;
+    plugins.set(conf.bots[0]!.llm, { ...main, tools: native ? ["web"] : [] });
+    const worker = new Worker(store, conf, plugins, { pollMs: 20 }, undefined, toolbox);
+    await worker.start();
+    cleanup(t, () => worker.drain());
+    const thread = await say(store, "https://example.com を読んで");
+    await until("答え終わる", idle(store, thread));
+    assert.equal(seen!.functions.some(({ name }) => name === "find"), !native);
+    assert.equal(seen!.systemPrompt.includes("探し方"), !native);
+    assert.deepEqual(seen!.tools, native ? ["web"] : []);
+    assert.doesNotMatch(seen!.systemPrompt, /次の道具を使えません/);
+    if (!native) assert.equal(found, "https://example.com を読んで");
+  }
+  assert.deepEqual(toolbox.standIns(), ["web"]);
+});

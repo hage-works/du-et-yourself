@@ -28,7 +28,12 @@ export type ToolOutput = { ok: boolean; text: string };
 export type Approval = "run" | "ask";
 
 /** 道具を 1 つ動かすときに渡すもの。 */
-export type ToolContext = { threadId: string; signal: AbortSignal };
+export type ToolContext = {
+  threadId: string;
+  signal: AbortSignal;
+  /** この会話で、利用者が書いた指示（スレッドでは、司令役からの説明も）。モデルが作った値か、渡された値かを見分けるときに使う。 */
+  instructions(): Promise<string[]>;
+};
 
 /** 道具のプラグインが持つ、1 つの道具。defineTool で作る。 */
 export type PluginTool = ToolSpec & {
@@ -64,6 +69,8 @@ export function defineTool<S extends ZodObject>(tool: ToolDefinition<S>): Plugin
 export type ToolPlugin = {
   name: string;
   tools: readonly PluginTool[];
+  /** 代わりになる、モデルの提供元の道具。答えるモデルがそれを備えていて、Bot に持たせているときは、このプラグインの道具を渡さない。 */
+  standsInFor?: Tool;
   /** 道具の使い方のうち、1 つの道具の説明に収まらないこと。モデルへの指示に足す。 */
   guide?: string;
   /** 会話が 1 回答え終える直前に呼ぶ。途中の状態を残すなど。利用者に伝えることがあれば、その文を返す。 */

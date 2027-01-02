@@ -7,13 +7,15 @@ import agentSandbox from "@du-et-yourself/plugin-agent-sandbox";
 import claudePro from "@du-et-yourself/plugin-claude-pro";
 import github from "@du-et-yourself/plugin-github";
 import llamaServer from "@du-et-yourself/plugin-llama-server";
+import notion from "@du-et-yourself/plugin-notion";
 import password from "@du-et-yourself/plugin-password";
 import sheets from "@du-et-yourself/plugin-sheets";
 import ssh from "@du-et-yourself/plugin-ssh";
+import tavily from "@du-et-yourself/plugin-tavily";
 
 /** 使えるプラグイン。足すときは、パッケージを作ってここに並べる。どれを使うかは config.yaml で選ぶ。 */
 const MODELS: ModelPluginFactory[] = [claudePro, llamaServer];
-const TOOLS: ToolPluginFactory[] = [ssh, agentSandbox, github];
+const TOOLS: ToolPluginFactory[] = [ssh, agentSandbox, github, notion, tavily];
 const STORES: BackingStoreFactory[] = [sheets];
 const AUTHS: AuthPluginFactory[] = [password];
 

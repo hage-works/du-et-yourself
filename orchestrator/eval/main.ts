@@ -13,6 +13,7 @@ import { carryOut, Toolbox, ToolRun } from "@du-et-yourself/core/tools";
 import type { StepView } from "@du-et-yourself/core/views";
 import { llamaServer } from "@du-et-yourself/plugin-llama-server/plugin";
 import { startHome } from "../test/home.ts";
+import { startServices } from "../test/services.ts";
 import { SEED, TASKS, type EvalTask, type Outcome } from "./tasks.ts";
 
 /**
@@ -78,9 +79,13 @@ async function runTask(task: EvalTask): Promise<Result> {
   let wrong = 0;
   let outputTokens = 0;
   try {
-    const home = await startHome({ after: (run) => void cleanups.push(run) });
+    const cleanup = { after: (run: () => unknown) => void cleanups.push(run) };
+    const home = await startHome(cleanup);
+    const services = await startServices(cleanup);
+    for (const [name] of services.tools) home.config.tools[name] = { plugin: name, approval: {}, settings: {} };
     const bot = home.config.bots[0]!;
-    const toolbox = new Toolbox(home.config, home.tools);
+    bot.toolsets.push(...services.tools.map(([name]) => name));
+    const toolbox = new Toolbox(home.config, new Map([...home.tools, ...services.tools]));
     const { store, list, rows } = memoryStore();
     const transcripts = new Map<string, string[]>();
     const sessions: SessionLog = {
@@ -162,6 +167,7 @@ async function runTask(task: EvalTask): Promise<Result> {
         .filter(({ id }) => before.has(id) && id !== claim.threadId && past.every((record) => record.table !== "messages" || record.data.threadId !== id) && rows("messages").some(({ data }) => (data as Message).threadId === id))
         .map(({ data }) => data.title),
       memories: (rows("memories") as StoredMemory[]).map(({ data }) => data).filter(({ forgottenAt }) => forgottenAt === undefined),
+      pages: services.pages,
     };
     const reason = task.judge(outcome);
     if (reason !== null) console.error(`--- ${task.name}: ${reason}\n${result.text}\n${outcome.steps.map((step) => `${step.tool} ${step.state} ${step.input.slice(0, 200)}`).join("\n")}`);
