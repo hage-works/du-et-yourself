@@ -53,6 +53,61 @@ jobs:
           path: ${{ runner.temp }}/screens
           retention-days: 14
 
+  # 撮った画像を、ブランチ screens に置く。だれでも GitHub で開いて見られる。書き込めるのは、このジョブだけ。
+  # リポジトリのコードは取り出さず、動かさない。前のジョブの画像を、名前と中身を確かめてから写すだけにする。
+  screens:
+    needs: check
+    # 崩れが見つかって check が落ちたときも、画像は置く。fork からの PR では動かさない。
+    if: >-
+      !cancelled() && needs.check.result != 'skipped'
+      && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screens
+          path: new
+      - name: ブランチ screens に置く
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOLDER: ${{ github.event_name == 'push' && 'main' || format('pr-{0}', github.event.number) }}
+        run: |
+          set -euo pipefail
+          # PNG の画像だけを、決めた数と大きさまで通す。
+          [[ "$(find new -mindepth 1 | wc -l)" -le 60 && "$(du -sm new | cut -f1)" -le 40 ]]
+          find new -mindepth 1 | while read -r file; do
+            [[ -f "$file" && ! -L "$file" && "$file" =~ ^new/[a-z-]+\.png$ ]] && cmp --quiet --bytes 8 "$file" <(printf '\x89PNG\r\n\x1a\n') \
+              || { echo "置けないファイルです: $file"; exit 1; }
+          done
+          gh auth setup-git
+          git init --quiet --initial-branch screens branch
+          cd branch
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # 画像は大きいので、履歴は残さず、いつもコミット 1 つにする。別の PR が先に置いていたら、読み直してやり直す。
+          for try in 1 2 3 4 5; do
+            old="$(git ls-remote "$url" refs/heads/screens | cut -f1)"
+            if [[ -n "$old" ]]; then
+              git fetch --quiet --depth 1 "$url" "$old"
+              git read-tree --reset -u "$old"
+            fi
+            rm -rf "$FOLDER"
+            cp -r ../new "$FOLDER"
+            echo '画面の画像。CI（check.yml の screens）が置く。写っているのは作り物の内容だけ。main/ は今の画面、pr-番号/ はその PR の画面。' > README.md
+            git add --all
+            commit="$(git commit-tree -m "画面の画像を置く（$FOLDER）" "$(git write-tree)")"
+            if git push --quiet --force-with-lease="refs/heads/screens:$old" "$url" "$commit:refs/heads/screens"; then
+              echo "$url/tree/screens/$FOLDER" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((try * 3))
+          done
+          exit 1
+
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

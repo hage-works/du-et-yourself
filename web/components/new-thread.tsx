@@ -21,7 +21,7 @@ export function NewThread() {
   const choice = picked ?? (llm === undefined ? null : { by: "person" as const, llm });
   return (
     <section className="new-thread">
-      <h1>新しい会話</h1>
+      <h1 id="new">新しい会話</h1>
       <fieldset className="bots">
         <legend>話す相手</legend>
         {bots.map((bot) => (

@@ -73,6 +73,7 @@ export function NewChannel() {
   const [ids] = useState(() => ({ id: safeRandomUUID(), leadThreadId: safeRandomUUID() }));
   return (
     <section className="new-thread">
+      <Link href="/" className="back">一覧</Link>
       <h1>新しいチャンネル</h1>
       <p className="meta">司令役と話す場所です。作業は、司令役がスレッドに分けて進めます。</p>
       <ChannelForm submitLabel="作る" onSubmit={(input) => createChannel(ids, input).then(() => router.push(`/channel/${ids.id}`))} />

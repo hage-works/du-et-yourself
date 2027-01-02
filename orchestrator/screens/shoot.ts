@@ -41,6 +41,7 @@ await new Promise<void>((resolve) => server.listen(port, resolve));
 const SIZES = { pc: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } };
 const PAGES: { name: string; path: string; ready: string; then?: string }[] = [
   { name: "home", path: "/", ready: ".threads a" },
+  { name: "home-new", path: "/#new", ready: ".threads a" },
   { name: "channel", path: paths.channel, ready: ".approval.waiting" },
   { name: "channel-top", path: paths.channel, ready: ".approval.waiting", then: "document.querySelector('.scroller').scrollTop = 0" },
   { name: "channel-tools", path: paths.channel, ready: ".approval.waiting", then: "document.querySelectorAll('.channel-tools > details').forEach((d) => { d.open = true })" },
@@ -65,6 +66,9 @@ try {
         await chrome.open(origin + path, ready);
         if (then) await chrome.evaluate(then);
         await new Promise((resolve) => setTimeout(resolve, 300));
+        // 画像はだれでも見られる場所に置く。作り物でない住所が写るなら、撮らずに止める。
+        const real = /\b\d{1,3}(\.\d{1,3}){3}\b|[\w.-]+@[\w-]+\.\w+|https?:\/\/(?!github\.com\/octo\/)\S+/.exec(await chrome.evaluate("document.body.innerText"));
+        if (real) throw new Error(`${name} に、作り物でない住所が写ります: ${real[0]}`);
         await writeFile(join(folder, `${size}-${name}${scheme === "dark" ? "-dark" : ""}.png`), await chrome.capture());
         for (const fault of await chrome.evaluate(`(${faults})()`) as string[]) problems.push(`${size} ${scheme} ${name}: ${fault}`);
       }

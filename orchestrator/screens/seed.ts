@@ -48,7 +48,7 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
   const stepIn = (threadId: string, taskId: string, tool: string, minutes: number, input: object, over: Partial<TaskStep> = {}) => {
     const id = newId(at(minutes));
     records.push({
-      table: "task_steps", id, data: { threadId, taskId, tool, input: JSON.stringify(input), state: "done", startedAt: at(minutes), finishedAt: at(minutes), output: "終了コード: 0", ...over },
+      table: "task_steps", id, data: { threadId, taskId, tool, input: JSON.stringify(input), state: "done", startedAt: at(minutes), ...(over.state !== "waiting" && { finishedAt: at(minutes), output: "終了コード: 0" }), ...over },
     });
     return id;
   };
