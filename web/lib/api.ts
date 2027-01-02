@@ -1,5 +1,5 @@
 import type { ModelChoice } from "@du-et-yourself/core/records";
-import type { BotView, ChannelView, ModelView, Status, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
+import type { BotView, ChannelView, MemoryView, ModelView, Status, ThreadDetail, ThreadView } from "@du-et-yourself/core/views";
 
 /** Orchestrator が断った。つながらなかったときの例外とは区別する。 */
 export class ApiError extends Error {
@@ -35,6 +35,12 @@ export const api = {
   /** 司令役を通さずに、チャンネルにスレッドを起こす。 */
   startThread: (channelId: string, input: { threadId: string; id: string; text: string; choice?: ModelChoice }) => request<ThreadDetail>(`channels/${channelId}/threads`, input),
   addMessage: (threadId: string, input: { id: string; text: string; choice: ModelChoice }) => request<ThreadDetail>(`threads/${threadId}/messages`, input),
+  /** チャンネルを指さなければ、開いた人の、覚えていること。 */
+  memories: (channelId?: string) => request<MemoryView[]>(channelId === undefined ? "memories" : `memories?channel=${channelId}`),
+  addMemories: (input: { items: { id: string; text: string }[]; topic: string; channelId?: string }) => request<MemoryView[]>("memories", input),
+  /** shared を真にすると、どの区画の Bot にも渡す。 */
+  changeMemory: (id: string, input: { text?: string; topic?: string; shared?: true }) => request<MemoryView>(`memories/${id}`, input),
+  forgetMemory: (id: string) => request<{ id: string }>(`memories/${id}/forget`, {}),
   /** ログインを終える。次に画面を開くと、ログインから始まる。 */
   logOut: async () => {
     const response = await fetch("/auth/logout", { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });

@@ -125,7 +125,7 @@ test("別の Pod が書き出しを引き継いでも、行は重複しない", 
 test("記録の月が違っても、渡された 1 つのファイルに書く。人が作ったシートには触らない", async () => {
   const google = new FakeGoogle();
   await plugin(google).append([message("1", "A", 1, Date.UTC(2026, 11, 31)), message("2", "B", 1, Date.UTC(2027, 1, 1))]);
-  assert.deepEqual([...google.tabs.keys()], ["シート1", "channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals"]);
+  assert.deepEqual([...google.tabs.keys()], ["シート1", "channels", "threads", "messages", "tasks", "llm_calls", "task_steps", "approvals", "memories"]);
   assert.deepEqual(google.tabs.get("シート1")?.rows, []);
   assert.equal((await loadAll(plugin(google))).length, 2);
 });

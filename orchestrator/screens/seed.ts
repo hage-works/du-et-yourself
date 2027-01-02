@@ -1,7 +1,7 @@
 import type { Config } from "@du-et-yourself/core/config";
 import { newChannel } from "@du-et-yourself/core/channels";
 import { newId } from "@du-et-yourself/core/id";
-import type { Message, NewRecord, Report, TaskStep, Thread } from "@du-et-yourself/core/records";
+import type { Memory, Message, NewRecord, Report, TaskStep, Thread } from "@du-et-yourself/core/records";
 import type { RedisStore } from "@du-et-yourself/core/redis/store";
 
 /** 画面を撮るための、作り物の内容。だれでも見られる場所に置くので、本物の名前や場所は書かない。 */
@@ -64,6 +64,7 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
   const blocked: Report = { kind: "blocked", summary: "パッケージの配布元が応答しないので、テストを流せません。", at: at(40) };
   const tax = threadIn(app.id, "税込み価格のずれを直す", 2, done);
   const stock = threadIn(app.id, "在庫 0 の品の見せ方", 30, question);
+  const plain = threadIn(undefined, "来週の予定の整理", 10);
   const update = threadIn(app.id, "部品の更新", 31, blocked);
   const asking = threadIn(app.id, "注文履歴を CSV で書き出せるようにする", 45);
   const working = threadIn(app.id, "検索が遅い原因を調べて、インデックスの追加とクエリの書き換えのどちらがよいかを比べる", 70);
@@ -99,9 +100,20 @@ export async function seed(store: RedisStore): Promise<{ channel: string; asking
   });
   say(asking, "bot", 57, "書き出しを足し、テストは全部通りました。PR を作る許可を待っています。\n\n| 列 | 中身 |\n| --- | --- |\n| 注文日 | `2027-01-02` の形 |\n| 品名 | コンマと改行は引用符で囲む |\n\n```ts\nexport const toCsv = (orders: Order[]) => orders.map(row).join(\"\\r\\n\");\n```", { taskId: csv, answeredBy: local });
 
+  const memory = (data: Omit<Memory, "scope" | "owner" | "createdAt" | "updatedAt">, minutes: number, over: Partial<Memory> = {}) =>
+    records.push({ table: "memories", id: newId(at(minutes)), data: { scope: "person", owner: "", ...data, createdAt: at(minutes), updatedAt: at(minutes), ...over } });
+  memory({ kind: "rule", text: "答えは結論から書く" }, 1);
+  memory({ kind: "rule", text: "コミットの文と PR の題は日本語で書く", quote: "コミットと PR は、これからは日本語にしてね。英語だと後で探せないから", threadId: tax, botId: "engineer" }, 2);
+  memory({ kind: "rule", text: "図の矢印は、左から右か、上から下へ引く", topic: "図を描くとき", quote: "矢印は左から右へ", threadId: plain, botId: "secretary" }, 3);
+  memory({ kind: "note", text: "テストは pnpm test で 40 秒ほどかかる", topic: "octo/shop", threadId: tax, botId: "engineer", area: "買い物" }, 4);
+  memory({ kind: "rule", text: "PR は 1 つの目的ごとに分ける", quote: "PR は小さく分けて", threadId: tax, botId: "engineer" }, 5, { scope: "channel", owner: app.id });
+  const learned = newId();
+  stepIn(asking, learned, "remember", 58, { kind: "rule", text: "CSV の改行は CRLF にする", topic: "CSV を書くとき", quote: "改行は CRLF で" });
+  say(asking, "user", 57.5, "改行は CRLF で。次からもそうして");
+  say(asking, "bot", 59, "CRLF にしてあります。次の会話からもそうします。", { taskId: learned, answeredBy: local });
+
   say(tax, "user", 2, "合計の税込み価格が 1 円ずれることがある。直して", { copiedFrom: newId() });
   say(tax, "bot", 20, "品目ごとに丸めていたのを、合計してから丸めるように直しました。", { taskId: newId(), answeredBy: local });
-  const plain = threadIn(undefined, "来週の予定の整理", 10);
   say(plain, "user", 10, "来週の予定を整理したい");
   say(plain, "bot", 11, "締め切りの近いものから並べましょう。", { answeredBy: { ...claude, chosenBy: "ai", reason: "優先順位の判断が要るため" } });
   await store.write(records);

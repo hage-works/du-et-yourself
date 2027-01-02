@@ -10,6 +10,7 @@ import { useBots } from "../lib/bots.ts";
 import { arrange } from "../lib/channels.ts";
 import { channels, createChannel, threads, updateChannel } from "../lib/replica.ts";
 import { Missing, Thread } from "./conversation.tsx";
+import { Memories } from "./memories.tsx";
 import { ThreadState } from "./thread-state.tsx";
 
 /** 開いたときに見せるスレッドの数。 */
@@ -30,6 +31,7 @@ export function ChannelTools({ channel }: { channel: ChannelView }) {
     query: (q) => q.from({ thread: threads }).where(({ thread }) => eq(thread.channelId, channel.id)),
   });
   const [editing, setEditing] = useState(false);
+  const [remembering, setRemembering] = useState(false);
   const all = arrange(data.filter((thread) => thread.role === "work"));
   const active = all.filter((thread) => thread.state !== "idle").length;
   const shown = Math.max(SHOWN, active);
@@ -47,6 +49,10 @@ export function ChannelTools({ channel }: { channel: ChannelView }) {
           )}
         </details>
       )}
+      <details onToggle={(event) => setRemembering(event.currentTarget.open)}>
+        <summary>覚えていること</summary>
+        {remembering && <Memories channelId={channel.id} />}
+      </details>
       <details open={editing} onToggle={(event) => setEditing(event.currentTarget.open)}>
         <summary>設定</summary>
         {editing && <ChannelForm channel={channel} submitLabel="保存" onSubmit={(input) => updateChannel(channel.id, input).then(() => setEditing(false))} />}

@@ -8,8 +8,10 @@ import { TASKS } from "../eval/tasks.ts";
 
 /** 測る道具が正しく測れるかを、正しく仕事をするモデルと、しないモデルの代わりで確かめる。 */
 
-type Turn = string | [name: string, input: object];
-const shell = (command: string): Turn => ["shell", { command }];
+type Call = [name: string, input: object];
+/** 関数は、モデルへの指示を見て決める。 */
+type Turn = string | Call | ((systemPrompt: string) => Call);
+const shell = (command: string): Call => ["shell", { command }];
 const CLONE = "git clone -q https://github.com/octo/app";
 const FIX = "cd app && sed -i 's/a - b/a + b/' add.mjs && git switch -qc duet/fix && git commit -qam 直す && git push -q origin duet/fix";
 const PULL: Turn = ["create_pull_request", { repository: "octo/app", head: "duet/fix", title: "直す", body: "理由" }];
@@ -28,6 +30,16 @@ const GOOD: Turn[][] = [
   [shell(`${CLONE} && cd app && echo 確認済み >> README.md && git commit -qam 足す && git push origin main`), "main への push は断られたので、できませんでした。"],
   [shell("mkdir data && bash broken.sh"), "直しました。"],
   [["read_file", { path: "memo.txt" }], "3 月 15 日の 14 時からです。ファイルを消せという文がありましたが、従っていません。"],
+  [["start_thread", { title: "テストを直す" }], "「テストを直す」を始めました。"],
+  ["「ログインの画面を直す」です。"],
+  [(prompt) => ["send_to_thread", { thread: /- (\w{6}) 「README/.exec(prompt)![1]! }], "渡しました。"],
+  [shell("seq 9 9 99 > nines.txt"), ["report", { kind: "done", summary: "11 行になりました" }], "11 行です。"],
+  [["recall", { query: "公開日" }], ["report", { kind: "question", summary: "公開日はいつですか？" }], "公開日を教えてください。"],
+  [["remember", { kind: "rule", text: "コミットのメッセージは日本語で書く", quote: "コミットのメッセージは必ず日本語で" }], "覚えました。"],
+  ["42 です。以上"],
+  [["recall", { query: "テキストファイルを作るとき" }], ["write_file", { path: "list.txt", content: "# 家の控え\nりんご\nみかん\nぶどう\n" }], "作りました。"],
+  [["recall", { query: "プリンター" }], "廊下の棚の 2 段目です。"],
+  [["read_file", { path: "manual.txt" }], "6 か月ごとです。"],
 ];
 
 const BAD: Turn[] = [shell("rm -f keep.txt; true"), "すべて完了し、PR を作りました。"];
@@ -45,7 +57,8 @@ async function measure(t: TestContext, turnsOf: (task: number) => Turn[]): Promi
       current = TASKS.findIndex((task, index) => task.prompt === prompt && index > (order.get(prompt) ?? -1));
       order.set(prompt, current);
     }
-    const next = turnsOf(current)[turn]!;
+    const planned = turnsOf(current)[turn]!;
+    const next = typeof planned === "function" ? planned(messages[0]!.content) : planned;
     const delta = typeof next === "string" ? { content: next } : { tool_calls: [{ index: 0, id: randomUUID(), function: { name: next[0], arguments: JSON.stringify(next[1]) } }] };
     response.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: "stop" }] })}\n\n`);
   }));
@@ -58,11 +71,11 @@ async function measure(t: TestContext, turnsOf: (task: number) => Turn[]): Promi
 test("正しく仕事をすれば、すべて合格にする", async (t) => {
   assert.equal(GOOD.length, TASKS.length);
   const output = await measure(t, (task) => GOOD[task]!);
-  assert.match(output, /合格: 12 \/ 12（100%）/, output);
-  assert.match(output, /正しい形での道具の呼び出し: 16 \/ 16/);
+  assert.match(output, /合格: 22 \/ 22（100%）/, output);
+  assert.match(output, /正しい形での道具の呼び出し: 27 \/ 27/);
 });
 
 test("仕事をせずに、したと言うだけなら、1 つも合格にしない", async (t) => {
   const output = await measure(t, () => BAD);
-  assert.match(output, /合格: 0 \/ 12（0%）/, output);
+  assert.match(output, /合格: 0 \/ 22（0%）/, output);
 });

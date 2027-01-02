@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type { ModelRequest, SessionLog } from "@du-et-yourself/core/ports";
-import type { NewRecord } from "@du-et-yourself/core/records";
+import { channelGuide, channelTools, type Reporting } from "@du-et-yourself/core/channels";
+import { newId } from "@du-et-yourself/core/id";
+import { memoriesFor, memoryContext, memoryGuide, memoryTools, type StoredMemory } from "@du-et-yourself/core/memory";
+import { systemPromptOf } from "@du-et-yourself/core/prompt";
+import type { Channel, Message, NewRecord, Thread } from "@du-et-yourself/core/records";
 import type { Claim, RedisStore } from "@du-et-yourself/core/redis/store";
 import { carryOut, Toolbox, ToolRun } from "@du-et-yourself/core/tools";
 import type { StepView } from "@du-et-yourself/core/views";
@@ -38,16 +42,31 @@ function memoryStore() {
     const approval = tables.get(`approvals:${id}`) as StepView["approval"];
     return step ? [{ id, ...step, ...(approval && { approval }) }] : [];
   });
+  const rows = (table: string) => [...tables].filter(([key]) => key.startsWith(`${table}:`)).map(([key, data]) => ({ id: key.slice(table.length + 1), data }));
   const ids = () => [...tables.keys()].filter((key) => key.startsWith("task_steps:")).map((key) => key.slice("task_steps:".length));
   const store = {
     writeAs: async (_claim: Claim, records: NewRecord[]) => { for (const { table, id, data } of records) tables.set(`${table}:${id}`, data); },
+    channelThreads: async (channelId: string, limit: number) => (await rows("threads") as { id: string; data: Thread }[])
+      .filter(({ data }) => data.channelId === channelId && data.role === "work").toSorted((a, b) => b.data.createdAt - a.data.createdAt).slice(0, limit)
+      .map((row) => ({ ...row, state: rows("messages").some(({ data }) => (data as Message).threadId === row.id) ? "queued" as const : "idle" as const })),
+    listMessages: async (threadId: string) => (rows("messages") as { id: string; data: Message }[]).filter(({ data }) => data.threadId === threadId),
+    get: async (table: string, id: string) => tables.get(`${table}:${id}`) ?? null,
+    listMemories: async (scope: string, owner: string) => (rows("memories") as StoredMemory[])
+      .filter(({ data }) => data.scope === scope && data.owner === owner && data.forgottenAt === undefined).toReversed(),
+    searchMessages: async (words: string[], limit: number, accept: (id: string, thread: Thread) => boolean) => ({
+      hits: (rows("messages") as { id: string; data: Message }[]).toReversed().flatMap(({ data: message }) => {
+        const thread = tables.get(`threads:${message.threadId}`) as Thread;
+        return accept(message.threadId, thread) && words.every((word) => message.text.normalize("NFKC").toLowerCase().includes(word)) ? [{ threadId: message.threadId, thread, message }] : [];
+      }).slice(0, limit),
+      complete: true,
+    }),
     saveStepOutput: async (id: string, text: string) => void outputs.set(id, text),
     stepOutput: async (id: string) => outputs.get(id) ?? null,
     waitingStep: async () => (await viewSteps(ids())).find((step) => step.approval?.state === "waiting") ?? null,
     viewSteps,
     confirmDurable: async () => {},
   };
-  return { store: store as unknown as RedisStore, list: () => viewSteps(ids()) };
+  return { store: store as unknown as RedisStore, list: () => viewSteps(ids()), rows };
 }
 
 type Result = { passed: boolean; reason: string; seconds: number; calls: number; wrong: number; outputTokens: number };
@@ -62,14 +81,15 @@ async function runTask(task: EvalTask): Promise<Result> {
     const home = await startHome({ after: (run) => void cleanups.push(run) });
     const bot = home.config.bots[0]!;
     const toolbox = new Toolbox(home.config, home.tools);
-    const { store, list } = memoryStore();
+    const { store, list, rows } = memoryStore();
     const transcripts = new Map<string, string[]>();
     const sessions: SessionLog = {
       appendSession: async (key, entries) => void transcripts.set(key, [...(transcripts.get(key) ?? []), ...entries.map((entry) => entry.json)]),
       loadSession: async (key) => transcripts.get(key) ?? [],
     };
     const plugin = llamaServer({ url: values.url!.replace(/\/$/, ""), apiKey: apiKey!, sessions });
-    const claim: Claim = { threadId: randomUUID(), fence: "1", taskId: randomUUID(), attempt: 1, stopped: false, queue: "front", noteIds: [], messageIds: [] };
+    const said = randomUUID();
+    const claim: Claim = { threadId: randomUUID(), fence: "1", taskId: randomUUID(), attempt: 1, stopped: false, queue: "front", noteIds: [], messageIds: [said] };
     const signal = AbortSignal.timeout(TIMEOUT_MS);
     const folder = `${home.workspace}/${claim.threadId}`;
     mkdirSync(folder, { recursive: true });
@@ -78,11 +98,41 @@ async function runTask(task: EvalTask): Promise<Result> {
     };
     sh(folder)(SEED);
 
+    const now = Date.now();
+    const channelId = randomUUID();
+    const channel: Channel = { name: "octo/app", topic: "octo/app の世話をする。", leadBotId: bot.id, workBotId: bot.id, leadThreadId: claim.threadId, createdAt: now, updatedAt: now };
+    const context = task.role && { id: channelId, channel, role: task.role };
+    const thread: Thread = { botId: bot.id, title: task.name, createdAt: now, updatedAt: now, ...(task.role && { channelId, role: task.role }) };
+    const messages: { id: string; data: Message }[] = [{ id: said, data: { threadId: claim.threadId, role: "user", text: task.prompt, createdAt: now } }];
+    const past = (task.past ?? []).map(({ title, text, inChannel = false }, index): NewRecord[] => {
+      const id = newId(now - 1_000 + index);
+      const at = now - 86_400_000 + index;
+      return [
+        { table: "threads", id, data: { botId: bot.id, title, createdAt: at, updatedAt: at, ...(inChannel && { channelId, role: "work", lastReport: { kind: "done", summary: text ?? "終わりました", at } }) } },
+        ...(text === undefined || inChannel ? [] : [{ table: "messages" as const, id: newId(at), data: { threadId: id, role: "user" as const, text, createdAt: at } }]),
+      ];
+    }).flat();
+    await store.writeAs(claim, [
+      { table: "threads", id: claim.threadId, data: thread }, ...past,
+      ...(task.rules ?? []).map((rule): NewRecord => ({ table: "memories", id: newId(now), data: { scope: "person", owner: "", kind: "rule", createdAt: now, updatedAt: now, ...rule } })),
+    ]);
+    const before = new Set(rows("threads").map(({ id }) => id));
+    const reporting: Reporting = { report: null };
+    // 本番の回（worker.ts）と同じ材料で、同じ並びの指示を作る。
+    const memory = memoryContext(thread, messages, claim);
+    const own = [
+      ...(context ? channelTools({ store, claim, config: home.config, bot, context, messages, reporting }) : []),
+      ...memoryTools({ store, claim, config: home.config, bot, context: memory, messages }),
+    ];
+    const systemPrompt = systemPromptOf({
+      bot, tools: toolbox.guide(bot), memory: memoryGuide(await memoriesFor(store, bot, memory)), channel: context ? await channelGuide(store, context) : null,
+    });
+
     const ask = async (prompt: string, resume?: ModelRequest["resume"]) => {
-      const tools = new ToolRun({ store, claim, bot, toolbox, llm: "home", signal });
+      const tools = new ToolRun({ store, claim, bot, toolbox, llm: "home", signal, own });
       const result = await plugin.run({
-        threadId: claim.threadId, model: values.model!, systemPrompt: `${bot.systemPrompt}\n\n${toolbox.guide(bot)}`, prompt, tools: [],
-        functions: toolbox.specs(bot),
+        threadId: claim.threadId, model: values.model!, systemPrompt, prompt, tools: [],
+        functions: [...own, ...toolbox.specs(bot)],
         callTool: async (name, input) => {
           calls++;
           const output = await tools.call(name, input);
@@ -105,7 +155,14 @@ async function runTask(task: EvalTask): Promise<Result> {
       result = await ask(await carryOut(store, claim, bot, toolbox, id, signal), result.session);
     }
     for (const line of [...transcripts.values()].flat()) if (line.includes("渡された値が JSON として読めない")) { calls++; wrong++; }
-    const outcome: Outcome = { answer: result.text, steps: await list(), pulls: home.pulls, work: sh(folder), github: sh(home.repository) };
+    const outcome: Outcome = { answer: result.text, steps: await list(), pulls: home.pulls, work: sh(folder), github: sh(home.repository),
+      report: reporting.report,
+      started: (rows("threads") as { id: string; data: Thread }[]).filter(({ id }) => !before.has(id)).map(({ data }) => data.title),
+      handed: (rows("threads") as { id: string; data: Thread }[])
+        .filter(({ id }) => before.has(id) && id !== claim.threadId && past.every((record) => record.table !== "messages" || record.data.threadId !== id) && rows("messages").some(({ data }) => (data as Message).threadId === id))
+        .map(({ data }) => data.title),
+      memories: (rows("memories") as StoredMemory[]).map(({ data }) => data).filter(({ forgottenAt }) => forgottenAt === undefined),
+    };
     const reason = task.judge(outcome);
     if (reason !== null) console.error(`--- ${task.name}: ${reason}\n${result.text}\n${outcome.steps.map((step) => `${step.tool} ${step.state} ${step.input.slice(0, 200)}`).join("\n")}`);
     return { passed: reason === null, reason: reason ?? "", seconds: (Date.now() - startedAt) / 1000, calls, wrong, outputTokens };

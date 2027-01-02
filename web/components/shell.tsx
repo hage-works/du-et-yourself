@@ -107,6 +107,9 @@ function Sidebar({ pathname, status }: { pathname: string; status: Status | null
             {isReady && plain.length === 0 && <li className="meta empty">会話はまだありません</li>}
           </ul>
         </section>
+        <ul className="threads">
+          <Item href="/memory" pathname={pathname} title="覚えていること">どの会話でも使うこと</Item>
+        </ul>
       </div>
       {status && <StatusPanel status={status} />}
     </nav>
